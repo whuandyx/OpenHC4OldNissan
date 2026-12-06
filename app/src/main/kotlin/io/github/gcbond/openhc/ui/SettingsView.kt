@@ -310,6 +310,29 @@ internal class SettingsView(context: Context) : ScrollView(context) {
     private fun pictureGroup(settings: AppSettings, rebuild: () -> Unit, compact: Boolean): View {
         val rows = mutableListOf<View>()
 
+        val resolutionScales = DisplayPlan.RESOLUTION_SCALES
+        val screen = io.github.gcbond.openhc.connection.DisplayArea.screenFor(context, settings.fullScreen)
+        rows += choiceRow(
+            title = context.getString(R.string.settings_resolution),
+            options = resolutionScales.map { percent ->
+                val canvas = DisplayPlan.canvasFor(
+                    screen, io.github.gcbond.openhc.connection.ResolutionChoice.Scaled(percent), softwareDecode = false,
+                )
+                context.getString(
+                    when (percent) {
+                        75 -> R.string.settings_resolution_economy
+                        50 -> R.string.settings_resolution_low
+                        else -> R.string.settings_resolution_native
+                    }, canvas.width, canvas.height,
+                )
+            },
+            selected = resolutionScales.indexOf(settings.resolutionScalePercent).coerceAtLeast(0),
+            description = context.getString(R.string.settings_resolution_hint),
+        ) { index ->
+            settings.resolutionScalePercent = resolutionScales[index]
+            rebuild()
+        }
+
         // 帧率：自动 + 固定几档。
         val fpsValues = listOf(0) + DisplayPlan.FPS_CHOICES
         val fpsLabels = fpsValues.map {

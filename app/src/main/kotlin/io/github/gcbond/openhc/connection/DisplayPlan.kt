@@ -23,6 +23,11 @@ sealed class ResolutionChoice {
         override fun toString() = "${width}x$height"
     }
 
+    /** 按当前可用屏幕等比缩小，保持不同屏幕和非全屏模式的宽高比例。 */
+    data class Scaled(val percent: Int) : ResolutionChoice() {
+        init { require(percent in 1..100) }
+    }
+
     companion object {
         const val AUTO_TEXT = "auto"
 
@@ -59,6 +64,8 @@ object DisplayPlan {
 
     /** 设置页列出的固定帧率；0 表示自动。 */
     val FPS_CHOICES: List<Int> = listOf(30, 60)
+
+    val RESOLUTION_SCALES: List<Int> = listOf(100, 75, 50)
 
     /** 设置页列出的「界面大小」（声明 DPI 的百分比），第一个是默认。 */
     val UI_SCALE_CHOICES: List<Int> = listOf(100, 85, 75, 65)
@@ -102,11 +109,7 @@ object DisplayPlan {
     ): DisplaySettings {
         require(screen.width > 0 && screen.height > 0 && screen.densityDpi > 0 && screen.autoFps > 0) { "屏幕参数非法: $screen" }
         require(uiScalePercent in 1..100) { "界面大小只能是 1～100%: $uiScalePercent" }
-        val (rawW, rawH) = when (resolution) {
-            ResolutionChoice.Auto -> screen.width to screen.height
-            is ResolutionChoice.Fixed -> resolution.width to resolution.height
-        }
-        val canvas = canvasOf(rawW, rawH, softwareDecode)
+        val canvas = canvasFor(screen, resolution, softwareDecode)
         val width = canvas.width
         val height = canvas.height
         // 车机把画面等比放大到屏幕上的倍数。
@@ -153,12 +156,23 @@ object DisplayPlan {
     /** 画布尺寸。 */
     data class CanvasSize(val width: Int, val height: Int)
 
+    fun canvasFor(screen: ScreenSpec, resolution: ResolutionChoice, softwareDecode: Boolean): CanvasSize {
+        val (width, height) = when (resolution) {
+            ResolutionChoice.Auto -> screen.width to screen.height
+            is ResolutionChoice.Fixed -> resolution.width to resolution.height
+            is ResolutionChoice.Scaled ->
+                (screen.width.toLong() * resolution.percent / 100).toInt() to
+                    (screen.height.toLong() * resolution.percent / 100).toInt()
+        }
+        return canvasOf(width, height, softwareDecode)
+    }
+
     /**
      * 车机解码器在这个画布下声明能达到的帧率，0 表示查不到。
      * 拿它给声明帧率设上限：声明得比解码器能解的更高，只会让输入缓冲长期占满、延迟越积越大，最后把连接拖断。
      */
-    fun decoderMaxFps(screen: ScreenSpec, softwareDecode: Boolean): Int {
-        val canvas = canvasOf(screen.width, screen.height, softwareDecode)
+    fun decoderMaxFps(screen: ScreenSpec, softwareDecode: Boolean, resolution: ResolutionChoice = ResolutionChoice.Auto): Int {
+        val canvas = canvasFor(screen, resolution, softwareDecode)
         val mode = if (softwareDecode) DecoderCatalog.Mode.SOFTWARE_ONLY else DecoderCatalog.Mode.AUTO
         // 这一项只是「给声明帧率设上限」的优化：查不到就不设上限，绝不能因为它把整条连接搞崩。
         // 老系统上系统接口缺失抛的是 Error（NoSuchMethodError / NoClassDefFoundError），不是 Exception。

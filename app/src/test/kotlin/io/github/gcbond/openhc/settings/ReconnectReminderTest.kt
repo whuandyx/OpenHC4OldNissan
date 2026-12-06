@@ -9,6 +9,14 @@ import org.junit.Test
 
 class ReconnectReminderTest {
 
+    @Test
+    fun resolutionChangeRequiresReconnectForActiveWiredSession() {
+        val before = snapshot(PendingSetting.RESOLUTION to "100")
+        val after = snapshot(PendingSetting.RESOLUTION to "75")
+        assertEquals(listOf(PendingSetting.RESOLUTION), ReconnectReminder.changed(before, after, true, false))
+        assertTrue(ReconnectReminder.changed(before, after, false, false).isEmpty())
+    }
+
     private fun snapshot(vararg changed: Pair<PendingSetting, String>): Map<PendingSetting, String> {
         val base = PendingSetting.values().associateWith { "old" }
         return base + changed.toMap()

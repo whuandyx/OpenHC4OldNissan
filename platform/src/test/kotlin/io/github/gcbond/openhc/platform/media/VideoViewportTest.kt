@@ -7,6 +7,18 @@ import kotlin.test.assertFailsWith
 class VideoViewportTest {
 
     @Test
+    fun nissanLowResolutionUpscalesAndMapsTouchesToVideoPixels() {
+        for ((width, height) in listOf(960 to 540, 640 to 360)) {
+            val viewport = VideoViewport(1280, 720, width, height)
+            assertEquals(listOf(0, 0, 1280, 720), listOf(viewport.left, viewport.top, viewport.width, viewport.height))
+            assertEquals(width / 2, viewport.videoX(640f))
+            assertEquals(height / 2, viewport.videoY(360f))
+            assertEquals(width - 1, viewport.videoX(1280f))
+            assertEquals(height - 1, viewport.videoY(720f))
+        }
+    }
+
+    @Test
     fun exactFitHasNoBars() {
         val vp = VideoViewport(1920, 1080, 1920, 1080)
         assertEquals(listOf(0, 0, 1920, 1080), listOf(vp.left, vp.top, vp.width, vp.height))

@@ -119,4 +119,44 @@ class DisplayPlanTest {
             assertEquals(ResolutionChoice.Auto, ResolutionChoice.parse(bad), bad)
         }
     }
+
+    @Test
+    fun nissanLowResolutionKeepsLayoutScaleAndThirtyFps() {
+        val nissan = ScreenSpec(1280, 720, 160, 54)
+        val economy = DisplayPlan.resolve(nissan, ResolutionChoice.Scaled(75), 30)
+        assertEquals(960 to 540, economy.width to economy.height)
+        assertEquals(120, economy.dpi)
+        assertEquals(30, economy.fps)
+        assertEquals(60, economy.gop)
+        val low = DisplayPlan.resolve(nissan, ResolutionChoice.Scaled(50), 30)
+        assertEquals(640 to 360, low.width to low.height)
+        assertEquals(80, low.dpi)
+        assertEquals(30, low.fps)
+    }
+
+    @Test
+    fun scalingUsesAvailableScreenAreaAndEvenDimensions() {
+        val withBar = ScreenSpec(1280, 672, 160, 54)
+        val display = DisplayPlan.resolve(withBar, ResolutionChoice.Scaled(75), 30)
+        assertEquals(960 to 504, display.width to display.height)
+        val odd = DisplayPlan.canvasFor(ScreenSpec(1024, 600, 160, 60), ResolutionChoice.Scaled(75), false)
+        assertEquals(DisplayPlan.CanvasSize(768, 450), odd)
+        val rounded = DisplayPlan.canvasFor(ScreenSpec(1282, 722, 160, 60), ResolutionChoice.Scaled(75), false)
+        assertEquals(DisplayPlan.CanvasSize(960, 540), rounded)
+    }
+
+    @Test
+    fun nativeScalePreservesDefaultsAndSoftwareCapAppliesAfterScaling() {
+        val auto = DisplayPlan.resolve(screen, ResolutionChoice.Auto, 0)
+        val native = DisplayPlan.resolve(screen, ResolutionChoice.Scaled(100), 0)
+        assertEquals(
+            listOf(auto.width, auto.height, auto.fps, auto.dpi, auto.density, auto.gop, auto.bitrate),
+            listOf(native.width, native.height, native.fps, native.dpi, native.density, native.gop, native.bitrate),
+        )
+        val software = DisplayPlan.resolve(screen, ResolutionChoice.Scaled(75), 60, softwareDecode = true)
+        assertEquals(1280 to 720, software.width to software.height)
+        assertEquals(30, software.fps)
+        assertFailsWith<IllegalArgumentException> { ResolutionChoice.Scaled(0) }
+        assertFailsWith<IllegalArgumentException> { ResolutionChoice.Scaled(101) }
+    }
 }

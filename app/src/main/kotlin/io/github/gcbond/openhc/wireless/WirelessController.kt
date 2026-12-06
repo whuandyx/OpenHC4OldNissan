@@ -526,16 +526,18 @@ class WirelessController(
         }
         val fullScreen = settings.fullScreen
         val videoPrefs = VideoPreferences(app)
+        val resolution = io.github.gcbond.openhc.connection.ResolutionChoice.Scaled(settings.resolutionScalePercent)
         val display = try {
             DisplayPlan.resolve(
                 io.github.gcbond.openhc.connection.DisplayArea.screenFor(app, fullScreen),
-                io.github.gcbond.openhc.connection.ResolutionChoice.Auto,
+                resolution,
                 settings.fps,
                 settings.uiScalePercent,
                 softwareDecode = videoPrefs.softwareDecode,
                 decoderMaxFps = DisplayPlan.decoderMaxFps(
                     io.github.gcbond.openhc.connection.DisplayArea.screenFor(app, fullScreen),
                     videoPrefs.softwareDecode,
+                    resolution,
                 ),
             )
         } catch (e: IllegalArgumentException) {

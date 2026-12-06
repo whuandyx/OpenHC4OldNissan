@@ -15,6 +15,13 @@ class AppSettings(context: Context) {
         get() = prefs.getInt(KEY_FPS, 0).coerceAtLeast(0)
         set(value) = prefs.edit { putInt(KEY_FPS, value.coerceAtLeast(0)) }
 
+    /** 视频画布缩放；默认原屏幕分辨率，下次连接生效。与界面大小分开。 */
+    var resolutionScalePercent: Int
+        get() = prefs.getInt(KEY_RESOLUTION_SCALE, 100).takeIf { it in DisplayPlan.RESOLUTION_SCALES } ?: 100
+        set(value) = prefs.edit {
+            putInt(KEY_RESOLUTION_SCALE, value.takeIf { it in DisplayPlan.RESOLUTION_SCALES } ?: 100)
+        }
+
     /** 「界面大小」：声明给手机的 DPI 按这个百分比缩小，只认设置页列出的档位，别的值按默认。下次连接生效。 */
     var uiScalePercent: Int
         get() = prefs.getInt(KEY_UI_SCALE, DisplayPlan.DEFAULT_UI_SCALE).takeIf { it in DisplayPlan.UI_SCALE_CHOICES }
@@ -112,6 +119,7 @@ class AppSettings(context: Context) {
         const val KEY_PROCESS_RUNNING = "process_running"
         const val KEY_PENDING_PORT = "pending_control_port"
         const val KEY_FPS = "fps"
+        const val KEY_RESOLUTION_SCALE = "resolution_scale_percent"
         const val KEY_UI_SCALE = "ui_scale_percent"
         const val KEY_MANUAL_BT = "manual_bluetooth_address"
         const val KEY_USB_ATTACH_ACCEPTED = "usb_attach_accepted"

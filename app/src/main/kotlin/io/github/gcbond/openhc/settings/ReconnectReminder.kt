@@ -9,6 +9,7 @@ import io.github.gcbond.openhc.wireless.WirelessPhase
  */
 enum class PendingSetting(val wirelessOnly: Boolean = false) {
     FPS,
+    RESOLUTION,
     UI_SCALE,
     CLARITY,
     FULL_SCREEN,

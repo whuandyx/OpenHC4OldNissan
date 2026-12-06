@@ -278,6 +278,7 @@ class MainActivity : Activity() {
         return PendingSetting.values().associateWith { key ->
             when (key) {
                 PendingSetting.FPS -> settings.fps.toString()
+                PendingSetting.RESOLUTION -> settings.resolutionScalePercent.toString()
                 PendingSetting.UI_SCALE -> settings.uiScalePercent.toString()
                 PendingSetting.CLARITY -> ClarityPreferences(this).clarity.name
                 PendingSetting.FULL_SCREEN -> settings.fullScreen.toString()
@@ -298,6 +299,7 @@ class MainActivity : Activity() {
     /** 设置页上这一项的名字。 */
     private fun PendingSetting.label(): Int = when (this) {
         PendingSetting.FPS -> R.string.settings_fps
+        PendingSetting.RESOLUTION -> R.string.settings_resolution
         PendingSetting.UI_SCALE -> R.string.settings_ui_scale
         PendingSetting.CLARITY -> R.string.settings_clarity
         PendingSetting.FULL_SCREEN -> R.string.settings_full_screen

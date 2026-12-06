@@ -349,11 +349,12 @@ class ConnectionController(context: Context) {
         val fullScreen = settings.fullScreen
         val videoPrefs = VideoPreferences(app)
         val screen = DisplayArea.screenFor(app, fullScreen)
-        val decoderMaxFps = DisplayPlan.decoderMaxFps(screen, videoPrefs.softwareDecode)
+        val resolution = ResolutionChoice.Scaled(settings.resolutionScalePercent)
+        val decoderMaxFps = DisplayPlan.decoderMaxFps(screen, videoPrefs.softwareDecode, resolution)
         val display = try {
             DisplayPlan.resolve(
                 screen,
-                ResolutionChoice.Auto,
+                resolution,
                 settings.fps,
                 settings.uiScalePercent,
                 softwareDecode = videoPrefs.softwareDecode,

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_resolution">视频分辨率</string>
+    <string name="settings_resolution_native">原屏幕（%1$d×%2$d）</string>
+    <string name="settings_resolution_economy">省性能（%1$d×%2$d）</string>
+    <string name="settings_resolution_low">低画质（%1$d×%2$d）</string>
+    <string name="settings_resolution_hint">降低分辨率可减轻视频解码负担，文字会变模糊。建议先选省性能并将帧率设为 30 帧；下次连接生效。</string>
+</resources>
