@@ -14,6 +14,13 @@ object CdcNcm {
 
     const val GET_NTB_PARAMETERS = 0x80
     const val SET_NTB_INPUT_SIZE = 0x86
+    const val GET_NTB_FORMAT = 0x83
+    const val SET_NTB_FORMAT = 0x84
+    const val GET_CRC_MODE = 0x89
+    const val SET_CRC_MODE = 0x8A
+    const val SET_ETHERNET_PACKET_FILTER = 0x43
+    // 点对点 USB 链路使用用户态 MAC，不能依赖前一个内核驱动留下的过滤状态。
+    const val PACKET_FILTER = 0x0F // promiscuous | all multicast | directed | broadcast
 
     /** GET_NTB_PARAMETERS 应答的长度。 */
     const val NTB_PARAMETERS_LENGTH = 28

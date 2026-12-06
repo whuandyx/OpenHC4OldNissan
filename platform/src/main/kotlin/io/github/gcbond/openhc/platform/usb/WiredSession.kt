@@ -113,6 +113,17 @@ class WiredSession(
 
     /** 发 carInfo 时已经存在的 USB 网卡设备，不是这次切过来的，不去碰。 */
     private var staleNcm: Set<String> = emptySet()
+
+    /** 等手机切换期间已经记录过的 USB 设备，避免每秒重复打同一台。 */
+    private val seenWaitNcmDevices = mutableSetOf<String>()
+
+    private val usbDiagnostics = UsbDiagnostics(app)
+    private val rootAccess = if (config.rootUsbFallback && Build.VERSION.SDK_INT in 16..20)
+        RootUsbAccess(app, { stopRequested }, { log(it) }) else null
+    private val triedRootNodes = mutableSetOf<String>()
+    private var rootCandidate: RootUsbAccess.Candidate? = null
+    private var staleRootNcm: Set<String> = emptySet()
+
     private var receiverRegistered = false
     private var vpnTunnel: VpnTunnel? = null
     private var usbLink: NcmUsbLink? = null
@@ -185,6 +196,7 @@ class WiredSession(
                 is VpnConsent.Status.Unavailable -> return end(WiredEndReason.VPN_UNAVAILABLE, consent.reason)
             }
         }
+        log("ROOT_USB_FALLBACK enabled=${rootAccess != null} requested=${config.rootUsbFallback} SDK=${Build.VERSION.SDK_INT}")
         registerReceiver()
         enterPhase(Phase.WAIT_PHONE)
         val phoneWaitMs = config.timeouts.phoneWaitMs
@@ -207,7 +219,7 @@ class WiredSession(
         val devices = try {
             usb.deviceList.values.toList()
         } catch (e: RuntimeException) {
-            return
+            emptyList()
         }
         when (phase) {
             Phase.WAIT_PHONE -> {
@@ -224,16 +236,38 @@ class WiredSession(
                     ncm != null -> resumeOnNcm(ncm)
                     devices.any { UsbDescriber.phoneMode(it) == PhoneUsbMode.USB_DEBUGGING } ->
                         setState(WiredState.UsbDebuggingOn)
-                    else -> setState(WiredState.WaitingForPhone)
+                    else -> {
+                        val candidate = if (config.resumePort > 0 && rootAccess?.prepare() == true) rootAccess.discover() else null
+                        if (candidate != null) onRootNcm(candidate) else setState(WiredState.WaitingForPhone)
+                    }
                 }
             }
             Phase.PERMISSION_PHONE ->
                 if (devices.none { it.deviceName == target }) backToWaitPhone("授权前手机被拔掉")
-            Phase.WAIT_NCM -> devices.firstOrNull {
-                it.deviceName !in staleNcm && UsbDescriber.phoneMode(it) == PhoneUsbMode.NCM
-            }?.let { onNcmDevice(it) }
+            Phase.WAIT_NCM -> {
+                val ncm = devices.firstOrNull {
+                    it.deviceName !in staleNcm && UsbDescriber.phoneMode(it) == PhoneUsbMode.NCM
+                }
+                if (ncm != null) {
+                    onNcmDevice(ncm)
+                } else {
+                    val candidate = rootAccess?.discover(staleRootNcm)
+                    if (candidate != null && triedRootNodes.add(candidate.node)) {
+                        onRootNcm(candidate)
+                        return
+                    }
+                    // 手机点了连接却没切成 NCM 时，原来只打「普通状态的手机已断开」，看不出它是
+                    // 根本没重新枚举，还是枚举出来了但接口不是已知的 NCM 组合。记录新出现的设备，
+                    // 下一次日志就能直接区分这两种情况。
+                    devices.forEach { device ->
+                        if (device.deviceName in staleNcm || !seenWaitNcmDevices.add(device.deviceName)) return@forEach
+                        log("等手机切换时发现 USB 设备 ${UsbDescriber.summary(device)}，状态 ${UsbDescriber.phoneMode(device)}")
+                    }
+                }
+            }
             Phase.PERMISSION_NCM, Phase.CONNECTED ->
-                if (devices.none { it.deviceName == target }) end(WiredEndReason.PHONE_UNPLUGGED)
+                if (rootCandidate?.let { !RootUsbAccess.isPresent(it) }
+                    ?: devices.none { it.deviceName == target }) end(WiredEndReason.PHONE_UNPLUGGED)
             Phase.IDLE, Phase.ENDED -> Unit
         }
     }
@@ -254,6 +288,12 @@ class WiredSession(
         target = device.deviceName
         enterPhase(Phase.PERMISSION_PHONE)
         log("发现手机 ${UsbDescriber.summary(device)} ${device.deviceName}")
+        val usb = usbManager
+        if (usb != null && !hasPermission(usb, device) && rootAccess != null) {
+            rootAccess.grantPhonePermission(device)
+            if (stopRequested) return end(WiredEndReason.STOPPED)
+            log("ROOT_USB_PERMISSION VERIFIED：hasPermission=${hasPermission(usb, device)}")
+        }
         awaitPermission(device, UsbStage.PHONE, config.timeouts.phonePermissionMs) { sendCarInfo(it) }
     }
 
@@ -270,8 +310,13 @@ class WiredSession(
 
     private fun sendCarInfo(device: UsbDevice) {
         val usb = usbManager ?: return
+        usbDiagnostics.start()
+        rootAccess?.prepare()
+        if (stopRequested) return end(WiredEndReason.STOPPED)
         setState(WiredState.SendingCarInfo)
         staleNcm = ncmDeviceNames(usb)
+        staleRootNcm = rootAccess?.nodes().orEmpty()
+        seenWaitNcmDevices.clear()
         val expected = config.carInfo.size
         var result = 0
         for (attempt in 1..CAR_INFO_ATTEMPTS) {
@@ -294,6 +339,7 @@ class WiredSession(
     }
 
     private fun onNcmDevice(device: UsbDevice) {
+        usbDiagnostics.finish("已识别 NCM 网卡")
         target = device.deviceName
         enterPhase(Phase.PERMISSION_NCM)
         log("手机已切成 USB 网卡 ${UsbDescriber.summary(device)} ${device.deviceName}")
@@ -302,6 +348,22 @@ class WiredSession(
         // 趁用户看授权框（或系统自动授权）的工夫先把 TUN 建好；授权结果排在这之后处理。
         // 用户态协议栈模式不需要 TUN。
         if (config.networkMode == WiredSessionConfig.NetworkMode.VPN_TUN) ensureTunnel()
+    }
+
+    private fun onRootNcm(candidate: RootUsbAccess.Candidate) {
+        val access = rootAccess ?: return
+        log("ROOT_DISCOVERY：sysfs 发现华为/荣耀 NCM ${candidate.node}，尝试绕过 UsbManager 过滤")
+        target = candidate.node
+        enterPhase(Phase.PERMISSION_NCM)
+        setState(WiredState.OpeningNetwork)
+        if (config.networkMode == WiredSessionConfig.NetworkMode.VPN_TUN && !ensureTunnel()) return
+        val opened = try { access.open(candidate) } catch (e: IOException) {
+            return end(if (stopRequested) WiredEndReason.STOPPED else WiredEndReason.USB_NETWORK_UNUSABLE, e.message)
+        }
+        if (stopRequested) { opened.connection.close(); return end(WiredEndReason.STOPPED) }
+        rootCandidate = candidate
+        usbDiagnostics.finish("root 已打开 NCM 网卡")
+        openNetwork(opened.device, opened)
     }
 
     private fun ensureTunnel(): Boolean {
@@ -328,21 +390,25 @@ class WiredSession(
         }
     }
 
-    private fun openNetwork(device: UsbDevice) {
-        val usb = usbManager ?: return
+    private fun openNetwork(device: UsbDevice, rootOpened: RootUsbAccess.Opened? = null) {
+        val usb = usbManager ?: run { rootOpened?.connection?.close(); return }
         // TUN 模式必须先有 TUN（在 onNcmDevice 里已经提前建好）；没有说明建失败了，不该走到这里。
         val tunnel = if (config.networkMode == WiredSessionConfig.NetworkMode.VPN_TUN) {
-            vpnTunnel ?: return end(WiredEndReason.VPN_FAILED, "TUN 还没建好")
+            vpnTunnel ?: run { rootOpened?.connection?.close(); return end(WiredEndReason.VPN_FAILED, "TUN 还没建好") }
         } else {
             null
         }
         setState(WiredState.OpeningNetwork)
         val link = try {
-            NcmUsbLink.open(usb, device, Build.VERSION.SDK_INT) { log(it) }
+            NcmUsbLink.open(usb, device, Build.VERSION.SDK_INT, rootOpened?.connection, rootOpened?.description) { log(it) }
         } catch (e: IOException) {
             return end(WiredEndReason.USB_NETWORK_UNUSABLE, e.message)
         }
         usbLink = link
+        if (rootOpened != null) {
+            log("ROOT_NCM KERNEL_STATE：${RootUsbAccess.kernelState(rootOpened.candidate)}")
+            log("ROOT_NCM SUCCESS：接口和端点初始化成功，继续等待网络及 HiCar 握手")
+        }
 
         // 用户态协议栈模式：不建 TUN，把链路直接交给上层（UsbSocketRunner 会自己收发帧）。
         if (tunnel == null) {
@@ -507,6 +573,7 @@ class WiredSession(
     }
 
     private fun onDetached(device: UsbDevice) {
+        if (rootCandidate != null) return // 隐藏网卡由 sysfs 轮询判断，普通 USB 广播不作为断线依据。
         if (device.deviceName != target) {
             if (phase == Phase.WAIT_PHONE) scanDevices()
             return
@@ -514,7 +581,7 @@ class WiredSession(
         when (phase) {
             Phase.PERMISSION_PHONE -> backToWaitPhone("授权前手机被拔掉")
             // 手机切成 USB 网卡时，普通状态的设备会先断开、约 1.5 秒后网卡设备出现（实测），这是预期的。
-            Phase.WAIT_NCM -> log("普通状态的手机已断开，等 USB 网卡出现")
+            Phase.WAIT_NCM -> log("普通状态的手机已断开（${UsbDescriber.summary(device)}），等 USB 网卡出现")
             Phase.PERMISSION_NCM, Phase.CONNECTED -> end(WiredEndReason.PHONE_UNPLUGGED)
             Phase.IDLE, Phase.WAIT_PHONE, Phase.ENDED -> Unit
         }
@@ -541,7 +608,7 @@ class WiredSession(
                 NcmDataPath.Milestone.FIRST_USB_READ_ERROR ->
                     log("USB 读失败（第一次）：$detail")
                 NcmDataPath.Milestone.USB_INTERFACE_RECLAIMED ->
-                    log("USB 接口被别的进程抢走过，已重新抢回来：$detail")
+                    log("USB 接口已重新初始化：$detail")
                 else -> log("数据面 $milestone $detail")
             }
         }
@@ -559,6 +626,7 @@ class WiredSession(
 
     private fun end(reason: WiredEndReason, detail: String? = null) {
         if (phase == Phase.ENDED) return
+        usbDiagnostics.finish(reason.toString())
         enterPhase(Phase.ENDED)
         onGranted = null
         permissionStage = null

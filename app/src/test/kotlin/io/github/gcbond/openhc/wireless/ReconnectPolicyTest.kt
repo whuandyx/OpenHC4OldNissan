@@ -22,6 +22,7 @@ class ReconnectPolicyTest {
         hotspotSupported: Boolean = true,
         identityLoaded: Boolean = true,
         bluetoothAddressKnown: Boolean = true,
+        bluetoothSupported: Boolean = true,
         bluetoothOn: Boolean = true,
         permissionsGranted: Boolean = true,
         knownPhones: Int = 1,
@@ -34,6 +35,7 @@ class ReconnectPolicyTest {
             hotspotSupported = hotspotSupported,
             identityLoaded = identityLoaded,
             bluetoothAddressKnown = bluetoothAddressKnown,
+            bluetoothSupported = bluetoothSupported,
             bluetoothOn = bluetoothOn,
             permissionsGranted = permissionsGranted,
             knownPhones = knownPhones,
@@ -49,7 +51,8 @@ class ReconnectPolicyTest {
         assertEquals(AutoHold.WIRED_ACTIVE, hold(wiredActive = true, knownPhones = 0))
         assertEquals(AutoHold.HOTSPOT_UNSUPPORTED, hold(hotspotSupported = false, identityLoaded = false))
         assertEquals(AutoHold.IDENTITY_MISSING, hold(identityLoaded = false, bluetoothAddressKnown = false))
-        assertEquals(AutoHold.BLUETOOTH_ADDRESS_MISSING, hold(bluetoothAddressKnown = false, bluetoothOn = false))
+        assertEquals(AutoHold.BLUETOOTH_ADDRESS_MISSING, hold(bluetoothAddressKnown = false, bluetoothSupported = false))
+        assertEquals(AutoHold.BLUETOOTH_UNSUPPORTED, hold(bluetoothSupported = false, bluetoothOn = false))
         assertEquals(AutoHold.BLUETOOTH_OFF, hold(bluetoothOn = false, permissionsGranted = false))
         assertEquals(AutoHold.PERMISSIONS_MISSING, hold(permissionsGranted = false, knownPhones = 0))
         assertEquals(AutoHold.NO_KNOWN_PHONE, hold(knownPhones = 0, overlayGranted = false))

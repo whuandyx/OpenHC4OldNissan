@@ -13,11 +13,11 @@ class WirelessPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     /**
-     * 只用数据线连接（默认关）：开着时完全不做无线——不发 BLE 广播、不等手机回连、不理会手机蓝牙连上，
+     * 只用数据线连接（默认开）：开着时完全不做无线——不发 BLE 广播、不等手机回连、不理会手机蓝牙连上，
      * 「开始无线连接」也开始不了。只影响无线，有线照常。
      */
     var wiredOnly: Boolean
-        get() = prefs.getBoolean(KEY_WIRED_ONLY, false)
+        get() = prefs.getBoolean(KEY_WIRED_ONLY, true)
         set(value) = prefs.edit { putBoolean(KEY_WIRED_ONLY, value) }
 
     /**

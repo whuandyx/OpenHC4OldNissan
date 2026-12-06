@@ -63,9 +63,8 @@ private const val QR_EXTRA_QUIET = 0.04f
  * 首页：顶栏左边「设置」、正中深浅色切换、右边应用标记和名称；下面一张「连接手机」卡片，页脚是当前模式和版本。
  * 缺身份参数时卡片上面一条提示。
  *
- * 卡片不分有线、无线：空闲时写两种连法（点「开始连接」扫码、插数据线），按钮是「开始连接」（走无线扫码）；
- * 插线由 MainActivity 直接开始有线（插线优先）。开着「只用数据线连接」时不扫码、没有按钮，插上就连。
- * 有线在进行时卡片显示有线的状态，无线在进行时显示无线的（等扫码时是二维码）。窄屏整页滚动。
+ * 首页只展示有线连接操作、当前状态和接线指导；插线由 MainActivity 直接开始有线。
+ * 手动开始按钮也能先进入等待插线，便于系统 USB 枚举受限的旧车机使用。窄屏整页滚动。
  *
  * android4-support 分支：main 的 Compose 版本照搬成普通 View 树，每次状态变化重画整页。
  * 本分支没有 WiFi Direct（5 GHz 直连）的后端，扫码卡片右上角不放「热点 / 直连」切换。
@@ -93,7 +92,8 @@ internal class HomeView(context: Context) : ScrollView(context) {
         val prefs = WirelessPreferences(context)
         val identityLoaded = identity is IdentityLoader.Result.Loaded
         // 设置是在设置页里改的，回到首页时重新读，拿到的都是新值。
-        val wiredOnly = prefs.wiredOnly
+        // 首页集中展示有线连接，避免在旧车机上引导进入无线扫码流程。
+        val wiredOnly = true
         val carHotspot = prefs.carHotspot
         val wifiDirect = prefs.usesWifiDirect
         val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density
@@ -290,7 +290,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 inner.addView(spacerV(if (compactPage) 14f else 24f))
                 inner.addView(buttonRow(wiredButtons(wired, actions, onShowProjection)))
             }
-            wireless.phase != WirelessPhase.IDLE -> {
+            !wiredOnly && wireless.phase != WirelessPhase.IDLE -> {
                 val qr = wireless.qrCode.takeIf { wireless.phase == WirelessPhase.WAITING_FOR_SCAN }
                 if (qr != null) {
                     wirelessScanContent(inner, wireless, qr, wirelessActions)
@@ -472,7 +472,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         quickConnect: Boolean,
     ) {
         if (wiredOnly) {
-            inner.addView(line(context.getString(R.string.home_connect_wired_only_note), Palette.Muted))
+            inner.addView(line(context.getString(R.string.home_wired_guide), Palette.Muted))
         } else {
             inner.addView(line(context.getString(R.string.wireless_tagline) + " " + wirelessNetworkText(context, wireless, wifiDirect), Palette.Muted))
             // 「快速回连」只在设置里开了才显示，说明也只在这时写：拨的是哪台，连成功过一次以后才写得出名字。
@@ -647,6 +647,12 @@ internal class HomeView(context: Context) : ScrollView(context) {
         if (wired.notice is Notice.TrustStoreCorrupt) {
             return listOf(pillButton(context, context.getString(R.string.action_reset_trust), wide = true, onClick = actions.onResetTrustStore))
         }
+        if (wiredOnly) {
+            return listOf(pillButton(
+                context, context.getString(R.string.home_start_wired),
+                primary = true, wide = true, enabled = identityLoaded, onClick = actions.onStart,
+            ))
+        }
         val buttons = mutableListOf<View>()
         // 手机插着却没在连（点过停止、还没同意 VPN 授权、插线时界面没开）：给一个连它的按钮，不用拔了重插。
         if (actions.phonePlugged()) {
@@ -760,7 +766,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         }
         row.addView(
             context.textView(
-                context.getString(R.string.home_mode, modeSummary(context, prefs)),
+                context.getString(R.string.home_wired_footer),
                 sizeSp = UiType.footer(compactPage),
                 color = Palette.Muted,
             ),

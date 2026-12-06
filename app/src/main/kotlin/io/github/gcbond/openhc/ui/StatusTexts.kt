@@ -135,9 +135,11 @@ private fun wiredEndText(reason: WiredEndReason): Int = when (reason) {
 private fun sessionEndText(context: Context, reason: EndReason): String = when (reason) {
     EndReason.LocalStop -> context.getString(R.string.end_user_stop)
     EndReason.ControlHandshakeTimeout -> context.getString(R.string.end_session_handshake_timeout)
-    is EndReason.AuthFailed -> when (reason.failure) {
+    is EndReason.AuthFailed -> when (val failure = reason.failure) {
         is AuthFailure.ConnectionClosed -> context.getString(R.string.end_session_auth_closed)
         AuthFailure.NotTrusted -> context.getString(R.string.end_session_not_trusted)
+        is AuthFailure.Peer -> if (failure.errorCode == 17) context.getString(R.string.end_session_proof_failed)
+            else context.getString(R.string.end_session_auth_failed, failure.toString())
         else -> context.getString(R.string.end_session_auth_failed, reason.failure.toString())
     }
     is EndReason.KeepAliveTimeout -> context.getString(R.string.end_session_keepalive)

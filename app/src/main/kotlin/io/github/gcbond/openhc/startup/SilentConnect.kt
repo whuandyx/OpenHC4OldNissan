@@ -123,8 +123,8 @@ internal class SilentBootWatch(
 }
 
 /**
- * 开机静默连接开着时，手机连上了、而界面不在前台，就把界面带到前台（规则见 [SilentSurfaceTracker]）。
- * 有线、无线调度的状态一变（它们在主线程上通知前台服务的同时）就看一次。静默关着时什么都不做。
+ * 开机自动打开启用时，手机连上了、而界面不在前台，就把界面带到前台（规则见 [SilentSurfaceTracker]）。
+ * 有线、无线调度的状态一变就看一次；开机显示主页和静默启动两种方式均支持连接后进入投屏。
  *
  * 安卓 10 起后台应用打开界面要悬浮窗权限：没有的话请求不报错、界面不出来，这时前台服务的通知还在，点它回到本应用。
  */
@@ -143,11 +143,11 @@ internal class ProjectionSurfacer(private val app: OpenHcApp) {
             wirelessPhase = wireless.phase,
             wirelessStep = wireless.step,
             wirelessAttempt = wireless.attempt,
-        ) { BootStart.silentEffective(app) } ?: return
+        ) { BootStart.isEnabled(app) } ?: return
         val overlay = !BootStartPolicy.overlayRequired(Build.VERSION.SDK_INT) || BootStart.canDrawOverlays(app)
         AppLog.i(
             BootStart.TAG,
-            "开机静默连接：${if (surface.wireless) "无线" else "有线"}第 ${surface.attempt} 次连接 ${surface.what}，" +
+            "连接后自动显示：${if (surface.wireless) "无线" else "有线"}第 ${surface.attempt} 次连接 ${surface.what}，" +
                 "界面不在前台，带到前台${if (overlay) "" else "（没有悬浮窗权限，多半被系统拦下）"}",
         )
         try {

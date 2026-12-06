@@ -242,6 +242,9 @@ class VideoDecoder @JvmOverloads constructor(
 
     /** 视图 Surface 每换一次加一：排着的重放据此判断还算不算数。 */
     private var surfaceGeneration = 0
+    // 旧系统不能切换输出 Surface。释放 codec 时保留完整 GOP，回到界面再重建。
+    private var surfacePaused = false
+    private var pausedSps: H264Sps? = null
     private var placeholder: ImageReader? = null
     private var waitNotified = false
     private var maxInputSize = 0
@@ -278,6 +281,7 @@ class VideoDecoder @JvmOverloads constructor(
     private var notifiedWidth = 0
     private var notifiedHeight = 0
     private var ticksSinceLog = 0
+    private var lastStatsTickMs = 0L
 
     /** [presenter] 手里的输出序号属于哪个解码器。 */
     private var outputCodec: MediaCodec? = null
@@ -369,7 +373,9 @@ class VideoDecoder @JvmOverloads constructor(
     }
 
     init {
-        stats.start(now())
+        val startedAt = now()
+        stats.start(startedAt)
+        lastStatsTickMs = startedAt
         // 安卓 4.1 的轮询从第一次 tick 开始，要立刻起，不能等一个统计周期（默认 1 秒）。
         handler.postDelayed(tick, if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) 0L else options.statsIntervalMs)
     }
@@ -413,7 +419,11 @@ class VideoDecoder @JvmOverloads constructor(
             surfaceGeneration++
             // 排在下面的重放前面：重放出来的最后一帧按新 Surface 重新起拍。
             handler.post(pacerReset)
-            val c = codec ?: return
+            val c = codec
+            if (c == null) {
+                if (target != null && surfacePaused) scheduleSurfaceResumeLocked()
+                return
+            }
             if (target != null) {
                 if (switchOutputLocked(c, target)) {
                     outputOnPlaceholder = false
@@ -421,7 +431,8 @@ class VideoDecoder @JvmOverloads constructor(
                     DiagLog.i(TAG, "输出切回视图 Surface")
                     scheduleReplayLocked(c)
                 } else {
-                    teardownLocked(ResyncReason.SURFACE_LOST)
+                    pauseForSurfaceLocked()
+                    scheduleSurfaceResumeLocked()
                 }
                 return
             }
@@ -437,7 +448,39 @@ class VideoDecoder @JvmOverloads constructor(
                     }
                 }
             }
-            teardownLocked(ResyncReason.SURFACE_LOST)
+            pauseForSurfaceLocked()
+        }
+    }
+
+    private fun pauseForSurfaceLocked() {
+        pausedSps = codecSps ?: params.sps
+        releaseCodecLocked()
+        surfacePaused = true
+        DiagLog.i(TAG, "视图 Surface 离开，释放解码器并保留视频缓存（完整=${cache.historyComplete}）")
+    }
+
+    private fun scheduleSurfaceResumeLocked() {
+        val generation = surfaceGeneration
+        handler.post {
+            lock.withLock {
+                if (closed || !surfacePaused || generation != surfaceGeneration || viewSurface?.isValid != true) return@withLock
+                surfacePaused = false
+                pausedSps = null
+                val sps = params.sps
+                if (sps == null || !params.isComplete || !cache.historyComplete || waitingForSync) {
+                    DiagLog.i(TAG, "Surface 恢复，但没有完整视频缓存，等待手机关键帧")
+                    teardownLocked(ResyncReason.SURFACE_LOST)
+                    return@withLock
+                }
+                if (!configureLocked(sps)) {
+                    teardownLocked(ResyncReason.DECODER_ERROR)
+                    return@withLock
+                }
+                replayFrames = cache.rewind(now())
+                replayStartedMs = now()
+                DiagLog.i(TAG, "Surface 恢复后重建解码器：重放 $replayFrames 帧，继续发送缓存条目 ${cache.pendingEntries}")
+                pumpLocked()
+            }
         }
     }
 
@@ -641,6 +684,17 @@ class VideoDecoder @JvmOverloads constructor(
         val current = codec
         val known = codecSps
         val latest = params.sps
+        if (current == null && !surfacePaused && viewSurface?.isValid != true &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || !options.decodeWithoutSurface)
+        ) {
+            surfacePaused = true
+            pausedSps = latest
+            DiagLog.i(TAG, "视频先于视图 Surface 到达，先缓存关键帧，等 Surface 就绪后重建")
+        }
+        if (surfacePaused && pausedSps != null && latest != null && needsNewDecoder(pausedSps!!, latest)) {
+            teardownLocked(if (scan.isSyncPoint) null else ResyncReason.FORMAT_CHANGED)
+            pausedSps = latest
+        }
         if (current != null && known != null && latest != null) {
             val formatChanged = needsNewDecoder(known, latest)
             // 按解码顺序立即输出遇上要重排的 B 帧，显示顺序会乱，得换成正常输出的配置。
@@ -670,7 +724,7 @@ class VideoDecoder @JvmOverloads constructor(
                 DiagLog.w(TAG, "关键帧之前没收到完整的 SPS/PPS，继续等")
                 return drop(null)
             }
-            if (!configureLocked(sps)) return drop(null)
+            if (!surfacePaused && !configureLocked(sps)) return drop(null)
         }
         waitingForSync = false
 
@@ -1262,9 +1316,8 @@ class VideoDecoder @JvmOverloads constructor(
     @android.annotation.TargetApi(Build.VERSION_CODES.KITKAT)
     private fun placeholderLocked(width: Int, height: Int): Surface? {
         placeholder?.let { return it.surface }
-        // ImageReader 是 API 19 才有。安卓 4.1～4.2 上没有占位 Surface：
-        // 只有在「视图 Surface 还没到手就先解码」这条路上才需要它，那时退回不解码、等 Surface（见 outputSurfaceLocked）。
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return null
+        // PRIVATE 格式和 setOutputSurface 都需要 API 23。旧系统保留缓存，等视图恢复后重建。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
         return try {
             val reader = ImageReader.newInstance(width, height, ImageFormat.PRIVATE, PLACEHOLDER_IMAGES)
             reader.setOnImageAvailableListener({ r ->
@@ -1448,6 +1501,9 @@ class VideoDecoder @JvmOverloads constructor(
 
     private fun onTick() {
         val now = now()
+        // 老系统每10ms轮询解码，不应把统计窗口也缩成10ms并淹没连接日志。
+        if (now - lastStatsTickMs < options.statsIntervalMs) return
+        lastStatsTickMs = now
         val waitingForInput: Int
         lock.withLock {
             val c = codec

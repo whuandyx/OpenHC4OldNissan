@@ -502,7 +502,7 @@ class WirelessController(
             AppLog.w(TAG, "用的是手填的蓝牙地址；它像是编出来的地址，不是车机真实地址时扫码后不会有反应")
         }
         val adapter = BluetoothStatus.adapter(app)
-            ?: return blocked(kind, WirelessNotice.BluetoothUnsupported, AutoHold.BLUETOOTH_OFF)
+            ?: return blocked(kind, WirelessNotice.BluetoothUnsupported, AutoHold.BLUETOOTH_UNSUPPORTED)
         if (BluetoothStatus.state(adapter) != BluetoothStatus.State.ON) {
             return blocked(kind, WirelessNotice.BluetoothOff, AutoHold.BLUETOOTH_OFF)
         }
@@ -937,6 +937,7 @@ class WirelessController(
             hotspotSupported = WirelessNetworkPlan.hotspotSupported(sdk),
             identityLoaded = IdentityLoader.load(app) is IdentityLoader.Result.Loaded,
             bluetoothAddressKnown = address != null,
+            bluetoothSupported = adapter != null,
             bluetoothOn = BluetoothStatus.state(adapter) == BluetoothStatus.State.ON,
             permissionsGranted = WirelessPermissions.missing(sdk) { granted(it) }.isEmpty(),
             knownPhones = if (forDial) 1 else wirelessPrefs.knownPhones.size,

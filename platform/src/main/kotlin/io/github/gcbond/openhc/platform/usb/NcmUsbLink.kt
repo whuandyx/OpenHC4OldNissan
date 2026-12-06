@@ -85,7 +85,7 @@ internal class NcmUsbLink private constructor(
      * 直接操作 usbfs，能在我们收发期间把 NCM 数据口抢走。表现就是 `bulkTransfer` 一直失败，
      * 但设备和权限其实都还在。这里先释放再重新 claim，抢得回来就能接着收发。
      *
-     * 不重设 alternate setting：抢回去的通常是数据口本身，备用设置由 USB 栈保持。
+     * 重新抢占后恢复数据口备用设置，再清理端点状态。
      * 失败（返回 false）说明设备真没了或被更强势的进程占着，交给上层当断链处理。
      */
     @Synchronized
@@ -106,6 +106,9 @@ internal class NcmUsbLink private constructor(
                     lastError = "接口抢回来了，但数据口切不回备用 $dataAlternateSetting"
                     return false
                 }
+                if (android.os.Build.VERSION.SDK_INT < 21) {
+                    setPacketFilter(connection, controlInterface.id)
+                }
                 // 端点 HALT 也要清：抢接口时如果对方正在传输，端点会被置成 HALT，
                 // 之后每次 bulkTransfer 都立刻返回 -1（0ms），光把接口 claim 回来是不够的。
                 // 实测（2026-12-02 日志）reclaim 成功但读仍是 0ms -1，就是这个原因。
@@ -115,7 +118,7 @@ internal class NcmUsbLink private constructor(
                     lastError = "接口抢回来了，但端点 HALT 清不掉（IN $inCleared，OUT $outCleared）"
                     return false
                 }
-                lastError = "接口曾被别的进程抢走，已重新抢占并清掉端点 HALT"
+                lastError = "已重新抢占接口、恢复备用设置并清掉端点 HALT"
                 true
             }
         } catch (e: RuntimeException) {
@@ -139,10 +142,6 @@ internal class NcmUsbLink private constructor(
     }
 
     companion object {
-        /** USB 标准请求 SET_INTERFACE：bmRequestType 0x01（标准、接口、出）、bRequest 0x0B。 */
-        private const val SET_INTERFACE_REQUEST_TYPE = 0x01
-        private const val SET_INTERFACE_REQUEST = 0x0B
-
         /** USB 标准请求 CLEAR_FEATURE(ENDPOINT_HALT)：bmRequestType 0x02（标准、端点、出）、bRequest 0x01、wValue 0。 */
         private const val CLEAR_FEATURE_REQUEST_TYPE = 0x02
         private const val CLEAR_FEATURE_ENDPOINT_HALT = 0x01
@@ -159,52 +158,72 @@ internal class NcmUsbLink private constructor(
          * 我们把接口 claim 回来（[reclaim]）时，接口归属恢复了，**但端点状态还是 HALT**——所以光 reclaim 不够。
          *
          * 安卓没有公开的 clearHalt API（`UsbDeviceConnection` 只有 bulkTransfer/controlTransfer），
-         * 只能用标准请求 CLEAR_FEATURE 走 controlTransfer。
+         * Android 4 使用 USBFS CLEAR_HALT，同时复位主机数据切换状态；新系统保持原控制请求。
          */
-        private fun clearHaltCompat(connection: UsbDeviceConnection, endpointAddress: Int): Boolean = try {
-            connection.controlTransfer(
-                CLEAR_FEATURE_REQUEST_TYPE,
-                CLEAR_FEATURE_ENDPOINT_HALT,
-                ENDPOINT_HALT_FEATURE,
-                endpointAddress,
-                null,
-                0,
-                CONTROL_TIMEOUT_MS,
-            ) >= 0
-        } catch (e: RuntimeException) {
-            false
+        private fun clearHaltCompat(connection: UsbDeviceConnection, endpointAddress: Int,
+            log: (String) -> Unit = {}): Boolean {
+            if (android.os.Build.VERSION.SDK_INT < 21) {
+                if (LegacyUsbNative.loadError != null) {
+                    log("NCM IOCTL library FAILED: ${LegacyUsbNative.loadError}")
+                    return false
+                }
+                val result = LegacyUsbNative.clearHalt(connection.fileDescriptor, endpointAddress)
+                log("NCM IOCTL CLEAR_HALT ep=$endpointAddress result=$result errno=${if (result < 0) -result else 0}")
+                return result == 0
+            }
+            return try {
+                connection.controlTransfer(
+                    CLEAR_FEATURE_REQUEST_TYPE, CLEAR_FEATURE_ENDPOINT_HALT, ENDPOINT_HALT_FEATURE,
+                    endpointAddress, null, 0, CONTROL_TIMEOUT_MS,
+                ) >= 0
+            } catch (e: RuntimeException) { false }
         }
         private const val CONTROL_TIMEOUT_MS = 1000
         private const val NOTIFICATION_TIMEOUT_MS = 300
         private const val DEFAULT_ZLP_PACKET_SIZE = 512
 
-        /**
-         * 把接口切到指定备用设置。
-         *
-         * `UsbDeviceConnection.setInterface` 是 API 21 才有，而且它自己按 `getAlternateSetting` 取号；
-         * 安卓 4.1～4.4 上用 USB 规范里的标准请求 `SET_INTERFACE`（bmRequestType=0x01 出、bRequest=0x0B）
-         * 走 `controlTransfer`，备用设置号由调用方从描述符里数出来传进来。
-         *
-         * **不能把备用设置号写死成 0**：NCM 数据口的备用 0 是没有端点的那个设置，切过去之后
-         * bulkTransfer 每次都会立刻返回 -1，数据面一帧也收不到（4.2 车机上实测）。
-         */
+        private fun setPacketFilter(connection: UsbDeviceConnection, controlId: Int,
+            log: (String) -> Unit = {}): Boolean {
+            val result = connection.controlTransfer(CdcNcm.REQUEST_TYPE_OUT,
+                CdcNcm.SET_ETHERNET_PACKET_FILTER, CdcNcm.PACKET_FILTER, controlId,
+                null, 0, CONTROL_TIMEOUT_MS)
+            log("NCM SET_ETHERNET_PACKET_FILTER interface=$controlId value=0x0f result=$result success=${result == 0}")
+            return result == 0
+        }
+
+        /** 数据口空闲时显式选择用户态栈支持的 NTB16 / 无 CRC，避免继承内核驱动状态。 */
+        private fun configureLegacyFormat(connection: UsbDeviceConnection, controlId: Int, log: (String) -> Unit) {
+            fun read(code: Int): Int? {
+                val bytes = ByteArray(2)
+                val result = connection.controlTransfer(CdcNcm.REQUEST_TYPE_IN, code, 0, controlId,
+                    bytes, bytes.size, CONTROL_TIMEOUT_MS)
+                return if (result == 2) (bytes[0].toInt() and 255) or ((bytes[1].toInt() and 255) shl 8) else null
+            }
+            val formatBefore = read(CdcNcm.GET_NTB_FORMAT)
+            val formatSet = connection.controlTransfer(CdcNcm.REQUEST_TYPE_OUT, CdcNcm.SET_NTB_FORMAT,
+                0, controlId, null, 0, CONTROL_TIMEOUT_MS)
+            val crcBefore = read(CdcNcm.GET_CRC_MODE)
+            val crcSet = if (crcBefore == 1) connection.controlTransfer(CdcNcm.REQUEST_TYPE_OUT,
+                CdcNcm.SET_CRC_MODE, 0, controlId, null, 0, CONTROL_TIMEOUT_MS) else null
+            log("NCM FORMAT：before=$formatBefore setNtb16=$formatSet after=${read(CdcNcm.GET_NTB_FORMAT)}；" +
+                "CRC before=$crcBefore setNoCrc=$crcSet after=${read(CdcNcm.GET_CRC_MODE)}")
+        }
+
+        /** API21以下必须调用USBFS，raw SET_INTERFACE只更新设备，不更新内核端点表。 */
         private fun setInterfaceCompat(
-            connection: android.hardware.usb.UsbDeviceConnection,
-            iface: android.hardware.usb.UsbInterface,
+            connection: UsbDeviceConnection,
+            iface: UsbInterface,
             alternateSetting: Int,
+            log: (String) -> Unit = {},
         ): Boolean {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
-                return connection.setInterface(iface)
+            if (android.os.Build.VERSION.SDK_INT >= 21) return connection.setInterface(iface)
+            if (LegacyUsbNative.loadError != null) {
+                log("NCM IOCTL library FAILED: ${LegacyUsbNative.loadError}")
+                return false
             }
-            return try {
-                val n = connection.controlTransfer(
-                    SET_INTERFACE_REQUEST_TYPE, SET_INTERFACE_REQUEST, alternateSetting, iface.id,
-                    null, 0, CONTROL_TIMEOUT_MS,
-                )
-                n >= 0
-            } catch (e: RuntimeException) {
-                false
-            }
+            val result = LegacyUsbNative.setInterface(connection.fileDescriptor, iface.id, alternateSetting)
+            log("NCM IOCTL SET_INTERFACE id=${iface.id} alternate=$alternateSetting result=$result errno=${if (result < 0) -result else 0}")
+            return result == 0
         }
 
 
@@ -215,23 +234,29 @@ internal class NcmUsbLink private constructor(
          *
          * @param log 记录过程的回调（不含设备标识）。
          */
-        fun open(usbManager: UsbManager, device: UsbDevice, sdkInt: Int, log: (String) -> Unit): NcmUsbLink {
-            val selection = NcmInterfaces.select(UsbDescriber.describe(device))
-                ?: throw IOException("没找到 NCM 控制口或带批量端点的数据口")
-            val control = device.getInterface(selection.control.index)
-            val dataActive = device.getInterface(selection.dataActive.index)
-            val dataIdle = selection.dataIdle?.let { device.getInterface(it.index) }
-            val bulkIn = dataActive.getEndpoint(selection.bulkIn.index)
-            val bulkOut = dataActive.getEndpoint(selection.bulkOut.index)
-            val notification = selection.notification?.let { control.getEndpoint(it.index) }
-
-            val connection = try {
+        fun open(usbManager: UsbManager, device: UsbDevice, sdkInt: Int,
+            openedConnection: UsbDeviceConnection? = null, description: UsbDeviceDescription? = null,
+            log: (String) -> Unit): NcmUsbLink {
+            val connection = openedConnection ?: try {
                 usbManager.openDevice(device)
             } catch (e: RuntimeException) {
                 null
             } ?: throw IOException("打开设备失败（没有授权或已拔出）")
             try {
-                if (!connection.claimInterface(control, true) || !connection.claimInterface(dataActive, true)) {
+                val selection = NcmInterfaces.select(description ?: UsbDescriber.describe(device))
+                    ?: throw IOException("没找到 NCM 控制口或带批量端点的数据口")
+                val control = device.getInterface(selection.control.index)
+                val dataActive = device.getInterface(selection.dataActive.index)
+                val dataIdle = selection.dataIdle?.let { device.getInterface(it.index) }
+                val bulkIn = dataActive.getEndpoint(selection.bulkIn.index)
+                val bulkOut = dataActive.getEndpoint(selection.bulkOut.index)
+                val notification = selection.notification?.let { control.getEndpoint(it.index) }
+
+                val controlClaimed = connection.claimInterface(control, true)
+                log("NCM CLAIM control=${control.id} success=$controlClaimed")
+                val dataClaimed = controlClaimed && connection.claimInterface(dataActive, true)
+                log("NCM CLAIM data=${dataActive.id} success=$dataClaimed")
+                if (!controlClaimed || !dataClaimed) {
                     throw IOException("抢占 NCM 接口失败")
                 }
                 val parameters = readNtbParameters(connection, control.id, log)
@@ -240,10 +265,13 @@ internal class NcmUsbLink private constructor(
                 val activeAlternate = selection.dataActive.alternateSetting
                 if (dataIdle != null) {
                     val idleAlternate = selection.dataIdle.alternateSetting
-                    if (!setInterfaceCompat(connection, dataIdle, idleAlternate)) {
+                    val idleSet = setInterfaceCompat(connection, dataIdle, idleAlternate, log)
+                    log("NCM SET_INTERFACE id=${dataIdle.id} alternate=$idleAlternate success=$idleSet")
+                    if (!idleSet) {
                         log("数据口切到备用 $idleAlternate 失败，继续")
                     }
                 }
+                if (sdkInt < 21) configureLegacyFormat(connection, control.id, log)
                 val plan = CdcNcm.receivePlan(parameters?.ntbInMaxSize, sdkInt)
                 plan.setInputSize?.let { size ->
                     // 规范要求数据口在备用 0 时才能改 NTB 输入上限。
@@ -257,14 +285,20 @@ internal class NcmUsbLink private constructor(
                         else "压低手机 NTB 上限失败（返回 $n），超过 $size 字节的块会被截断丢弃",
                     )
                 }
-                if (!setInterfaceCompat(connection, dataActive, activeAlternate)) {
+                val activeSet = setInterfaceCompat(connection, dataActive, activeAlternate, log)
+                log("NCM SET_INTERFACE id=${dataActive.id} alternate=$activeAlternate success=$activeSet")
+                if (!activeSet) {
                     throw IOException("数据口切到备用 $activeAlternate 失败")
+                }
+                if (sdkInt < 21 && !setPacketFilter(connection, control.id, log)) {
+                    log("NCM 接收过滤设置未被设备接受，继续等待数据并保留日志")
                 }
                 // 端点可能是 HALT 状态进来的：上一个持有者（喵驾这类系统级应用）被我们踢开时，
                 // 如果它正在传输，端点就留在 HALT，之后每次 bulkTransfer 都立刻返回 -1（0ms，不是超时）。
                 // 实测日志里「读返回 -1，只用了 1ms」从第 1 次就是这个样子，所以 open 阶段必须清一次。
-                val inCleared = clearHaltCompat(connection, bulkIn.address)
-                val outCleared = clearHaltCompat(connection, bulkOut.address)
+                val inCleared = clearHaltCompat(connection, bulkIn.address, log)
+                val outCleared = clearHaltCompat(connection, bulkOut.address, log)
+                log("NCM CLEAR_HALT in=$inCleared out=$outCleared")
                 if (!inCleared || !outCleared) {
                     log("端点 HALT 清不掉（IN $inCleared，OUT $outCleared），继续试")
                 }
@@ -290,10 +324,10 @@ internal class NcmUsbLink private constructor(
                     plan.receiveSize, layout, maxOut, zlp, activeAlternate, parameters,
                 )
             } catch (e: IOException) {
-                closeQuietly(connection, control, dataActive)
+                connection.close()
                 throw e
             } catch (e: RuntimeException) {
-                closeQuietly(connection, control, dataActive)
+                connection.close()
                 throw IOException("打开 USB 网卡出错: ${e.javaClass.simpleName}", e)
             }
         }

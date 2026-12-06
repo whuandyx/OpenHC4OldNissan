@@ -45,14 +45,16 @@ class SilentConnectPolicyTest {
     }
 
     @Test
-    fun hotspotUnsupportedHoldSwitchesToTheCableWithoutUi() {
-        val check = SilentConnectPolicy.check(BootRoute.SILENT_WIRELESS, snapshot(hold = AutoHold.HOTSPOT_UNSUPPORTED), deadlineReached = false)
-        assertEquals(SilentCheck.WIRED_INSTEAD, check)
-        assertEquals(
-            SilentCheck.WIRED_INSTEAD,
-            SilentConnectPolicy.check(BootRoute.SILENT_WIRELESS, snapshot(hold = AutoHold.HOTSPOT_UNSUPPORTED), deadlineReached = true),
-        )
-        assertNull(SilentConnectPolicy.outcome(BootRoute.SILENT_WIRELESS, check), "改走等插线以后按有线记结果")
+    fun unsupportedHoldSwitchesToTheCableWithoutUi() {
+        for (hold in listOf(AutoHold.HOTSPOT_UNSUPPORTED, AutoHold.BLUETOOTH_UNSUPPORTED)) {
+            val check = SilentConnectPolicy.check(BootRoute.SILENT_WIRELESS, snapshot(hold = hold), deadlineReached = false)
+            assertEquals(SilentCheck.WIRED_INSTEAD, check)
+            assertEquals(
+                SilentCheck.WIRED_INSTEAD,
+                SilentConnectPolicy.check(BootRoute.SILENT_WIRELESS, snapshot(hold = hold), deadlineReached = true),
+            )
+            assertNull(SilentConnectPolicy.outcome(BootRoute.SILENT_WIRELESS, check), "改走等插线以后按有线记结果")
+        }
     }
 
     @Test

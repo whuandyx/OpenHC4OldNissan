@@ -179,6 +179,7 @@ internal fun wirelessAutoHoldText(context: Context, hold: AutoHold): String? = w
     AutoHold.IDENTITY_MISSING -> context.getString(R.string.wireless_auto_hold_identity)
     AutoHold.NO_PAIRED_PHONE -> context.getString(R.string.wireless_auto_hold_no_phone)
     AutoHold.BLUETOOTH_OFF -> context.getString(R.string.wireless_auto_hold_bt_off)
+    AutoHold.BLUETOOTH_UNSUPPORTED -> context.getString(R.string.wireless_auto_hold_bt_unsupported)
     AutoHold.PERMISSIONS_MISSING -> context.getString(R.string.wireless_auto_hold_permissions)
     AutoHold.ADVERTISING_UNSUPPORTED -> context.getString(R.string.wireless_auto_hold_unsupported)
     AutoHold.BLUETOOTH_ADDRESS_MISSING -> context.getString(R.string.wireless_auto_hold_address)
@@ -189,7 +190,7 @@ internal fun wirelessAutoHoldText(context: Context, hold: AutoHold): String? = w
 /** 自动连接没在等的原因里，要车主动手处理的（权限、蓝牙、地址、系统不支持、没打开成）。 */
 internal fun AutoHold.needsAction(): Boolean = when (this) {
     AutoHold.OVERLAY_MISSING, AutoHold.UI_NOT_SHOWN, AutoHold.HOTSPOT_UNSUPPORTED, AutoHold.IDENTITY_MISSING,
-    AutoHold.BLUETOOTH_OFF, AutoHold.PERMISSIONS_MISSING, AutoHold.ADVERTISING_UNSUPPORTED,
+    AutoHold.BLUETOOTH_OFF, AutoHold.BLUETOOTH_UNSUPPORTED, AutoHold.PERMISSIONS_MISSING, AutoHold.ADVERTISING_UNSUPPORTED,
     AutoHold.BLUETOOTH_ADDRESS_MISSING, AutoHold.START_FAILED,
     -> true
     else -> false

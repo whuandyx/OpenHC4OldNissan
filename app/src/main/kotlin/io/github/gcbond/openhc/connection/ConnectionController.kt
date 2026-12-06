@@ -6,6 +6,7 @@ import android.hardware.usb.UsbManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import io.github.gcbond.openhc.AppIntents
@@ -18,11 +19,13 @@ import io.github.gcbond.openhc.core.hisight.AccessUnit
 import io.github.gcbond.openhc.core.hisight.AccessUnitSink
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.core.nearby.NearbySession
-import io.github.gcbond.openhc.core.auth.AuthFailure
+import io.github.gcbond.openhc.core.auth.AuthMode
+import io.github.gcbond.openhc.core.auth.ServiceId
 import io.github.gcbond.openhc.core.session.EndReason
 import io.github.gcbond.openhc.core.session.ReceiverConfig
 import io.github.gcbond.openhc.core.session.ReceiverSession
 import io.github.gcbond.openhc.core.session.SessionEvent
+import io.github.gcbond.openhc.core.session.SessionLayer
 import io.github.gcbond.openhc.core.session.SessionOutput
 import io.github.gcbond.openhc.core.session.SocketRunner
 import io.github.gcbond.openhc.core.session.VideoParameters
@@ -396,6 +399,10 @@ class ConnectionController(context: Context) {
         if (!requestForeground()) return block(Notice.StartFailed(FOREGROUND_FAILED))
 
         val grace = UsbAutoConnectPolicy.permissionGraceMs(UsbAutoConnect.isEnabled(app), settings.usbAttachAccepted)
+        val storedIdentity = trustStore.findLocalIdentity(
+            ServiceId.of(identity.authService), config.deviceId.toByteArray(Charsets.US_ASCII),
+        ) != null
+        DiagLog.i(TAG, "认证身份检查：localIdentityStored=$storedIdentity；已配对手机=${trustStore.peerCount}；身份长度=${config.deviceId.length}")
         val current = Attempt(++attemptCounter, identity, config, grace, resumePort)
         attempt = current
         inputTarget = current
@@ -455,6 +462,7 @@ class ConnectionController(context: Context) {
         val resumePort: Int = 0,
     ) {
         val sink = ForwardingSink()
+        @Volatile var authMode: AuthMode? = null
 
         /** 车机媒体键的去处（[MediaKeys]）：按键在主线程上转进来，投到协议线程上发给手机。 */
         val keys = MediaKeys.Target("有线 #$id") { key ->
@@ -569,8 +577,14 @@ class ConnectionController(context: Context) {
 
     /** 会话事件，在协议线程上。 */
     private fun onProtocolEvent(current: Attempt, event: SessionEvent) {
-        if (event is SessionEvent.Diagnostic) DiagLog.d(TAG_SESSION, "[${current.id}] $event") else DiagLog.i(TAG_SESSION, "[${current.id}] $event")
+        // 认证消息码数量很少，落盘才能通过 U 盘日志定位失败阶段；不记录消息正文或密钥。
+        if (event is SessionEvent.Diagnostic && event.layer != SessionLayer.AUTH) {
+            DiagLog.d(TAG_SESSION, "[${current.id}] $event")
+        } else {
+            DiagLog.i(TAG_SESSION, "[${current.id}] $event")
+        }
         when (event) {
+            is SessionEvent.AuthStarted -> current.authMode = event.mode
             // 在协议线程上同步建好解码器：之后的帧也在这个线程上送，保证第一帧到时解码器已经接上。
             is SessionEvent.VideoNegotiated -> prepareDecoder(current, event.video)
             // 结束原因按发生的先后记，不等调度线程排到。
@@ -653,6 +667,7 @@ class ConnectionController(context: Context) {
             vpnSessionName = VPN_SESSION_NAME,
             vpnConfigureIntent = AppIntents.openApp(app),
             resumePort = current.resumePort,
+            rootUsbFallback = io.github.gcbond.openhc.BuildConfig.ROOT_USB_FALLBACK && Build.VERSION.SDK_INT in 16..20,
         )
         DiagLog.i(TAG, "有线方式：${route.reason}")
         if (route.userStack) {
@@ -691,7 +706,7 @@ class ConnectionController(context: Context) {
         if (current !== attempt || current.finished) return
         state.toProgress()?.let { apply(ConnectionSignal.Wired(it)) }
         current.waitingForSwitch = state is WiredState.WaitingForPhoneSwitch
-        if (current.waitingForSwitch) watchUnplugWhileSwitching(current)
+        if (current.waitingForSwitch) watchUsbAbsenceWhileSwitching(current)
         if (state is WiredState.Ended) {
             current.wiredEnded = true
             current.replugRequired = state.replugRequired
@@ -701,15 +716,18 @@ class ConnectionController(context: Context) {
     }
 
     /**
-     * 等手机切成 USB 网卡时，平台层对拔线只记一笔、对重插回来的普通状态手机也不理，要等满切换上限（90 秒）才结束。
-     * 界面这时让用户「拔线等 5 秒再插」，所以这里自己看：手机连续不在 [REPLUG_ABSENT_MS] 就结束这次连接，
-     * 这段离开算作已经满足拔线重插，马上开始下一次等插线。正常切换只断开一两秒，等用户在手机上点「连接」时手机一直在。
+     * USB 模式切换和物理拔线都会让普通设备消失，不能仅凭设备缺失 5 秒判定拔线。
+     * 这里仅记录缺失/恢复；由平台层的 phoneSwitchMs（默认 90 秒）统一结束未完成的切换。
+     * 用户仍可手动停止；实际拔线时也会等待该超时，不自动提前重开连接。
      */
-    private fun watchUnplugWhileSwitching(current: Attempt) {
+    private fun watchUsbAbsenceWhileSwitching(current: Attempt) {
         if (current.switchWatchRunning) return
         current.switchWatchRunning = true
         current.switchAbsence.reset()
+        DiagLog.i(TAG, "USB 切换诊断：设备缺失不按 5 秒拔线处理，继续等待平台切换超时")
         handler.post(object : Runnable {
+            private var nextReportMs = REPLUG_ABSENT_MS
+
             override fun run() {
                 if (current.finished || current.tearingDown || !current.waitingForSwitch) {
                     current.switchWatchRunning = false
@@ -717,14 +735,13 @@ class ConnectionController(context: Context) {
                 }
                 val now = SystemClock.elapsedRealtime()
                 current.switchAbsence.update(phonePresent(), now)
-                if (current.switchAbsence.awayFor(now) >= REPLUG_ABSENT_MS) {
-                    current.switchWatchRunning = false
-                    DiagLog.i(TAG, "等手机切换时手机已拔下 ${REPLUG_ABSENT_MS / 1000} 秒以上：结束这次连接，重新等插线")
-                    current.replugSatisfied = true
-                    current.causes.onWiredEnded(WiredEndReason.PHONE_UNPLUGGED, null)
-                    apply(ConnectionSignal.StopRequested)
-                    teardown(current)
-                    return
+                val awayMs = current.switchAbsence.awayFor(now)
+                if (awayMs >= nextReportMs) {
+                    DiagLog.i(TAG, "USB 切换期间未识别到手机已 ${awayMs / 1000} 秒：继续等待 USB 网卡，不判定物理拔线")
+                    nextReportMs = awayMs + 15_000L
+                } else if (awayMs == 0L && nextReportMs > REPLUG_ABSENT_MS) {
+                    DiagLog.i(TAG, "USB 切换期间重新识别到手机，继续等待 USB 网卡")
+                    nextReportMs = REPLUG_ABSENT_MS
                 }
                 handler.postDelayed(this, GATE_POLL_MS)
             }
@@ -824,7 +841,7 @@ class ConnectionController(context: Context) {
         // 手机要求免码回连、车机上却没有它的信任记录：拔线重插、重试多少次都过不去（手机不会改发 has_pin=true）。
         // 这种情况不能进「拔线重插」那个阶段——那提示会把人引去拔插线，而真正要做的是在手机上删除这台车机重新配对。
         val authNotTrusted = (cause as? EndCause.Session)?.reason.let {
-            it is EndReason.AuthFailed && it.failure === AuthFailure.NotTrusted
+            it is EndReason.AuthFailed && requiresRePairing(current.authMode, it.failure)
         }
         val keepConnecting = connectionWanted && current.replugRequired && cause !is EndCause.UserStop && !authNotTrusted
         // 等切换时已经拔下够久：不用再等拔线重插。
@@ -832,7 +849,7 @@ class ConnectionController(context: Context) {
         DiagLog.i(
             TAG,
             "第 ${current.id} 次连接已收尾：$cause；" + when {
-                authNotTrusted -> "手机要求免码回连但车机没有它的配对记录，要在手机上删除这台车机再重新配对"
+                authNotTrusted -> "免码回连的信任记录缺失或证明失败，停止自动重试；请在手机上删除这台车机再重新配对"
                 !current.replugRequired -> "没有发过 carInfo"
                 replugPending -> "这次插入已经用过，要拔线等 5 秒再插"
                 else -> "手机已经拔下够久，可以直接再插"
@@ -887,12 +904,11 @@ class ConnectionController(context: Context) {
 
     /** 车机上插着处于可用状态（普通、USB 调试、USB 网卡）的华为 / 荣耀手机。 */
     private fun phonePresent(): Boolean {
-        val usb = usbManager ?: return false
-        return try {
-            usb.deviceList.values.any { UsbDescriber.phoneMode(it) in PRESENT_MODES }
-        } catch (e: RuntimeException) {
-            false
-        }
+        val standard = try {
+            usbManager?.deviceList?.values?.any { UsbDescriber.phoneMode(it) in PRESENT_MODES } == true
+        } catch (e: RuntimeException) { false }
+        return standard || (io.github.gcbond.openhc.BuildConfig.ROOT_USB_FALLBACK && Build.VERSION.SDK_INT in 16..20 &&
+            io.github.gcbond.openhc.platform.usb.RootUsbAccess.isPhonePresent())
     }
 
     // ---------------------------------------------------------------- 前台服务

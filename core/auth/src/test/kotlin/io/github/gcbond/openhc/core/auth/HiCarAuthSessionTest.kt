@@ -3,6 +3,8 @@ package io.github.gcbond.openhc.core.auth
 import io.github.gcbond.openhc.core.common.MalformedMessageException
 import io.github.gcbond.openhc.core.common.toHex
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -190,6 +192,27 @@ class HiCarAuthSessionTest {
         val second = s.feed(bytes(phoneEnvelope(3, Vectors.phoneMessages("pair").first())))
         val hiChainNote = assertIs<HiCarAuthAction.Note>(second.first()).text
         assertTrue(Regex("认证库消息：收到 0x[0-9A-F]{4}，回 0x[0-9A-F]{4}").matches(hiChainNote), hiChainNote)
+    }
+
+    @Test
+    fun stsDiagnosticsCompareIdentityWithoutLoggingItOrCryptoMaterial() {
+        val s = session(pairedStore(), Vectors.string(Vectors.scenario("sts"), "carSeed"), pin = null)
+        s.feed(bytes(handshake(false)))
+        val request = Json.parseToJsonElement(Vectors.phoneMessages("sts").first()).jsonObject
+        val payload = request["payload"]!!.jsonObject
+        val innerId = Synthetic.PHONE_ID.toByteArray(Charsets.US_ASCII).toHex()
+        val amended = JsonObject(request + ("payload" to JsonObject(payload + mapOf(
+            "peerAuthId" to JsonPrimitive(innerId), "pkgName" to JsonPrimitive("PRIVATE-PACKAGE-TEST"),
+        ))))
+        val actions = s.feed(bytes(phoneEnvelope(3, amended.toString())))
+        val notes = actions.filterIsInstance<HiCarAuthAction.Note>().joinToString("\n") { it.text }
+        assertTrue(notes.contains("innerIdMatchesPhone=true"), notes)
+        assertTrue(notes.contains("packageMatches=false"), notes)
+        for (secret in listOf(Synthetic.PHONE_ID, innerId, "PRIVATE-PACKAGE-TEST",
+            payload["challenge"]!!.jsonPrimitive.content, payload["epk"]!!.jsonPrimitive.content)) {
+            assertFalse(notes.contains(secret), "诊断不能包含身份或认证材料")
+        }
+        assertTrue(actions.sentText().isNotEmpty(), "诊断不应改变认证应答")
     }
 
     /** 手机改走输码时把设备握手连发两遍（中间没有认证数据）：按新的一次重新应答，之后照常配对成功。 */

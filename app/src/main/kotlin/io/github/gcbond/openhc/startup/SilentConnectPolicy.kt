@@ -120,7 +120,7 @@ object SilentConnectPolicy {
      *
      * - 等插线：服务进了前台算等上了；开始不了、或到点还没进前台，打开界面。
      * - 无线：「自动连接手机」都准备好了就待命；蓝牙还没开的，到点就待命（打开以后手机才会连上来）；
-     *   系统没有本地热点（用不了无线）的，改在后台等插线、不打开界面；别的原因（还没有用无线连成功过的手机、
+     *   系统没有本地热点或没有蓝牙（用不了无线）的，改在后台等插线、不打开界面；别的原因（还没有用无线连成功过的手机、
      *   缺悬浮窗权限、读不到车机蓝牙地址……）打开界面，由首页说明。
      */
     fun check(route: BootRoute, s: SilentSnapshot, deadlineReached: Boolean): SilentCheck = when (route) {
@@ -134,7 +134,7 @@ object SilentConnectPolicy {
             s.wirelessHold == null -> if (deadlineReached) SilentCheck.OPEN_UI else SilentCheck.PENDING
             s.wirelessHold == AutoHold.READY -> SilentCheck.STANDBY
             s.wirelessHold == AutoHold.BLUETOOTH_OFF -> if (deadlineReached) SilentCheck.STANDBY else SilentCheck.PENDING
-            s.wirelessHold == AutoHold.HOTSPOT_UNSUPPORTED -> SilentCheck.WIRED_INSTEAD
+            s.wirelessHold == AutoHold.BLUETOOTH_UNSUPPORTED || s.wirelessHold == AutoHold.HOTSPOT_UNSUPPORTED -> SilentCheck.WIRED_INSTEAD
             else -> SilentCheck.OPEN_UI
         }
         else -> SilentCheck.OPEN_UI

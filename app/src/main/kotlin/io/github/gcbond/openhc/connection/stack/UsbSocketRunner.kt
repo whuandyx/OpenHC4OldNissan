@@ -297,7 +297,7 @@ class UsbSocketRunner(
                     val errorPort = link as? NtbPortError
                     if (!reclaimed && errorPort != null && errorPort.reclaim()) {
                         reclaimed = true
-                        options.log("USB 接口被别的进程抢走过，已重新抢回来，继续收发")
+                        options.log("USB 接口已重新初始化，继续收发")
                         consecutiveErrors = 0
                         firstErrorAt = 0L
                         continue

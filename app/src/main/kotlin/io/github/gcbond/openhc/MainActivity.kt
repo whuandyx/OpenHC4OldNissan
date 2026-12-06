@@ -445,6 +445,16 @@ class MainActivity : Activity() {
      * 界面没处理的方向盘、媒体键交给 [io.github.gcbond.openhc.input.MediaKeys]：有能发键的连接时转给手机并吃掉，
      * 系统就不再把它派给别的媒体应用；没有连接时照常交给系统。
      */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (BuildConfig.DEBUG && controller.state.value.phase == Phase.PROJECTING &&
+            event.action in KeyEvent.ACTION_DOWN..KeyEvent.ACTION_UP && event.repeatCount == 0
+        ) {
+            DiagLog.i("OpenHC-Keys", "窗口原始按键：action=${event.action} keyCode=${event.keyCode} " +
+                "scanCode=${event.scanCode} deviceId=${event.deviceId} source=${event.source}")
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
         io.github.gcbond.openhc.input.MediaKeys.onWindowKey(event) || super.onKeyDown(keyCode, event)
 
@@ -485,7 +495,7 @@ class MainActivity : Activity() {
                 DiagLog.i(TAG, "开机自动打开：不等插线（插线时由系统拉起本应用再开始有线），无线自动连手机")
             }
         } else if (intent?.action == BootStartPolicy.ACTION_SHOW_PROJECTION) {
-            DiagLog.i(TAG, "开机静默连接：手机连上了，界面带到前台")
+            DiagLog.i(TAG, "连接后自动显示：手机连上了，界面带到前台")
         } else {
             handleUsbAttach(intent)
         }

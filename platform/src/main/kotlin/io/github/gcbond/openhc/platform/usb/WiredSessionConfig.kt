@@ -41,6 +41,8 @@ class WiredSessionConfig(
      * 手机根本连不上，只能干等到手机自己放弃。见 [WiredSession] 的接管分支。
      */
     val resumePort: Int = 0,
+    /** 仅调试包在 Android 4 启用：请求 su 打开系统过滤的华为 NCM 节点。 */
+    val rootUsbFallback: Boolean = false,
 ) {
     /** 副本，调用方之后改原数组不影响会话。 */
     val carInfo: ByteArray = carInfo.copyOf()

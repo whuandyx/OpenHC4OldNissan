@@ -23,6 +23,7 @@
     <string name="wireless_auto_hold_identity">安装包不完整，自动回连没在等。</string>
     <string name="wireless_auto_hold_no_phone">还没有配对过的手机：扫码配对一次以后，下次靠近就会自己连上。</string>
     <string name="wireless_auto_hold_bt_off">车机蓝牙关着，打开后会自动等手机回连。</string>
+    <string name="wireless_auto_hold_bt_unsupported">这台车机没有蓝牙适配器，无线连接和自动回连都用不了（插线不受影响）。手动填蓝牙地址只是补一个身份标识，不会让蓝牙变出来。</string>
     <string name="wireless_auto_hold_permissions">无线自动回连缺权限（附近的设备）。点「开始无线连接」授权。</string>
     <string name="wireless_auto_hold_unsupported">这台车机不支持 BLE 广播：配对过的手机不能自动连上，只能扫码。</string>
     <string name="wireless_auto_hold_address">读不到车机蓝牙地址，不能自动连接手机。请在「设置」里填写。</string>

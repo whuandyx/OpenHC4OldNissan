@@ -102,10 +102,27 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 此调试版在 Android 4 上请求 SuperSU；正式版默认不启用 root。
+            buildConfigField("boolean", "ROOT_USB_FALLBACK", "true")
+            versionNameSuffix = "-root-usb10"
+        }
         release {
+            buildConfigField("boolean", "ROOT_USB_FALLBACK", "false")
             // 代码压缩等协议层稳定后再开；开之前要先补齐保留规则。
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
+        }
+        // 此日产车机需要 root USB 和 HSAE 按键适配。独立的非调试构建，避免普通 release 关掉这些能力。
+        create("nissanRelease") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+            isJniDebuggable = false
+            buildConfigField("boolean", "ROOT_USB_FALLBACK", "true")
+            versionNameSuffix = "-nissan-stable1"
+            // 沿用当前已安装包的签名以覆盖升级，保留应用数据和配对；不代表启用调试。
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -125,6 +142,54 @@ android {
         }
     }
 }
+
+// root helper 不依赖应用/Kotlin/MultiDex：单独编译成一个 DEX，供 Android 4 的 app_process 注册框架 JNI 后加载。
+val rootHelperClasses = layout.buildDirectory.dir("rootHelper/classes")
+val rootHelperDex = layout.buildDirectory.dir("generated/rootHelperAssets")
+val compileRootUsbHelper by tasks.registering(JavaCompile::class) {
+    source(fileTree("src/rootHelper/java") { include("**/*.java") })
+    classpath = files(android.bootClasspath)
+    destinationDirectory.set(rootHelperClasses)
+    sourceCompatibility = "1.8"
+    targetCompatibility = "1.8"
+    options.encoding = "UTF-8"
+}
+val rootHelperJar by tasks.registering(Jar::class) {
+    dependsOn(compileRootUsbHelper)
+    from(rootHelperClasses)
+    archiveFileName.set("root-usb-helper.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("rootHelper"))
+}
+val dexRootUsbHelper by tasks.registering(Exec::class) {
+    dependsOn(rootHelperJar)
+    inputs.file(rootHelperJar.flatMap { it.archiveFile })
+    outputs.file(rootHelperDex.map { it.file("root-usb-helper.dex") })
+    doFirst {
+        val output = rootHelperDex.get().asFile.apply { mkdirs() }
+        val buildTools = File(android.sdkDirectory, "build-tools/${android.buildToolsVersion}")
+        val args = listOf("--min-api", "16", "--no-desugaring", "--lib", android.bootClasspath.first().absolutePath,
+            "--output", output.absolutePath, rootHelperJar.get().archiveFile.get().asFile.absolutePath)
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            commandLine(listOf("cmd", "/c", File(buildTools, "d8.bat").absolutePath) + args)
+        } else commandLine(listOf(File(buildTools, "d8").absolutePath) + args)
+    }
+    doLast {
+        val output = rootHelperDex.get().asFile
+        val dex = File(output, "classes.dex")
+        check(dex.isFile) { "root helper DEX 未生成" }
+        dex.copyTo(File(output, "root-usb-helper.dex"), overwrite = true)
+        dex.delete()
+    }
+}
+android.sourceSets.getByName("debug").assets.srcDir(rootHelperDex)
+android.sourceSets.getByName("nissanRelease").assets.srcDir(rootHelperDex)
+// initWith 继承构建参数，不继承 source set；日产稳定版同样使用发布版的无抓包/无试验开关实现。
+android.sourceSets.getByName("nissanRelease").java.srcDir("src/release/kotlin")
+tasks.matching {
+    it.name == "mergeDebugAssets" || it.name == "mergeNissanReleaseAssets" ||
+        ((it.name.contains("NissanRelease") || it.name.contains("Debug")) && it.name.contains("lint", ignoreCase = true))
+}
+    .configureEach { dependsOn(dexRootUsbHelper) }
 
 dependencies {
     implementation(project(":core:common"))

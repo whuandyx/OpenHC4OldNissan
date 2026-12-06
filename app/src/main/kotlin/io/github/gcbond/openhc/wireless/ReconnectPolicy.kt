@@ -32,7 +32,11 @@ enum class AutoHold {
     /** 还没有用无线连成功过的手机：自动连接只拨连成功过的手机，扫码连一次以后才会自动连。 */
     NO_KNOWN_PHONE,
 
+    /** 有蓝牙适配器，但开关关着。 */
     BLUETOOTH_OFF,
+
+    /** 车机根本没有蓝牙适配器：手动填地址也变不出蓝牙，点「打开蓝牙」没有系统页面可开。 */
+    BLUETOOTH_UNSUPPORTED,
 
     /** 缺运行时权限。 */
     PERMISSIONS_MISSING,
@@ -72,6 +76,7 @@ internal object ReconnectPolicy {
         val hotspotSupported: Boolean = true,
         val identityLoaded: Boolean = true,
         val bluetoothAddressKnown: Boolean = true,
+        val bluetoothSupported: Boolean = true,
         val bluetoothOn: Boolean = true,
         val permissionsGranted: Boolean = true,
         /** 用无线连成功过的手机有几台。 */
@@ -87,6 +92,7 @@ internal object ReconnectPolicy {
         !c.hotspotSupported -> AutoHold.HOTSPOT_UNSUPPORTED
         !c.identityLoaded -> AutoHold.IDENTITY_MISSING
         !c.bluetoothAddressKnown -> AutoHold.BLUETOOTH_ADDRESS_MISSING
+        !c.bluetoothSupported -> AutoHold.BLUETOOTH_UNSUPPORTED
         !c.bluetoothOn -> AutoHold.BLUETOOTH_OFF
         !c.permissionsGranted -> AutoHold.PERMISSIONS_MISSING
         c.knownPhones <= 0 -> AutoHold.NO_KNOWN_PHONE

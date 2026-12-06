@@ -5,6 +5,7 @@ import io.github.gcbond.openhc.core.auth.hichain.parseJsonObject
 import io.github.gcbond.openhc.core.auth.hichain.exactString
 import io.github.gcbond.openhc.core.auth.hichain.strictInt
 import io.github.gcbond.openhc.core.common.MalformedMessageException
+import io.github.gcbond.openhc.core.common.toHex
 import io.github.gcbond.openhc.core.common.identity.AuthServiceIdentity
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -162,6 +163,7 @@ class HiCarAuthSession(
         val received = messageCode(data)
         val replies = ArrayList<String>(1)
         val actions = ArrayList<HiCarAuthAction>()
+        if (received == "0x0011") stsDiagnostics(data)?.let { actions += it }
         for (action in auth.onMessage(data)) {
             when (action) {
                 is AccessoryAction.Send -> {
@@ -186,6 +188,26 @@ class HiCarAuthSession(
         actions.add(0, HiCarAuthAction.Note("认证库消息：收到 $received，$answer"))
         return actions
     }
+
+    /** 只输出长度及身份是否一致，不把身份、临时公钥、挑战或消息正文写入日志。 */
+    private fun stsDiagnostics(data: String): HiCarAuthAction.Note? = try {
+        val body = parseJsonObject(data, "STS 诊断")["payload"] as? JsonObject
+        if (body == null) null else {
+            fun text(name: String): String? = (body[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            fun hexLength(name: String): Int? = text(name)?.let { value ->
+                if (value.length % 2 == 0 && value.all { it in "0123456789abcdefABCDEF" }) value.length / 2 else -1
+            }
+            fun number(name: String): Int? = (body[name] as? JsonPrimitive)?.content?.toIntOrNull()
+            val id = text("peerAuthId")
+            val phoneId = handshake?.deviceId?.toByteArray(Charsets.US_ASCII)?.toHex()
+            val carId = config.selfAuthId.toByteArray(Charsets.US_ASCII).toHex()
+            HiCarAuthAction.Note("STS 参数检查：challengeBytes=${hexLength("challenge")} epkBytes=${hexLength("epk")} " +
+                "innerIdBytes=${hexLength("peerAuthId")} innerIdMatchesPhone=${id?.equals(phoneId, true)} " +
+                "innerIdMatchesCar=${id?.equals(carId, true)} userType=${number("peerUserType")} " +
+                "keyLength=${number("keyLength")} operation=${number("operationCode")} " +
+                "packageMatches=${text("pkgName")?.equals(config.service.packageName)}")
+        }
+    } catch (_: Exception) { null }
 
     /** 认证库消息的消息码（诊断用）；解析不了不在这里报错，交给认证器按原样处理。 */
     private fun messageCode(text: String): String = try {
