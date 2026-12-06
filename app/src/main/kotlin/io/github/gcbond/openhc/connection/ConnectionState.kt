@@ -202,6 +202,49 @@ data class ConnectionUiState(
             "firstFrame=$firstFrame, inputReady=$inputReady, notice=$notice, 连接码=${if (pinCode != null) "有" else "无"})"
 }
 
+/** 自动恢复的展示状态；不改变连接 [Phase]，供首页/性能面板独立轮询。 */
+enum class RecoveryStatus {
+    /** 当前没有排队的恢复，也没有达到耗尽上限。 */
+    IDLE,
+
+    /** 旧 attempt 已完全收尾，正在等待下一次有限重试。 */
+    WAITING,
+
+    /** 等待结束，调度线程正在创建新的 attempt。 */
+    RETRYING,
+
+    /** 本次用户连接请求的有限预算已耗尽。 */
+    EXHAUSTED,
+}
+
+/**
+ * 有线有限自动恢复的 UI/统计快照。
+ *
+ * [retriesUsed] 只统计自动恢复，不统计用户手动开始或拔线重插后的正常 attempt；手动 start 会
+ * 清零。时间戳是 `SystemClock.elapsedRealtime()` 域的值，UI 可自行换算倒计时而不依赖墙上时钟。
+ */
+data class RecoveryUiState(
+    val status: RecoveryStatus = RecoveryStatus.IDLE,
+    val enabled: Boolean = false,
+    val retriesUsed: Int = 0,
+    val maxRetries: Int = 0,
+    val nextRetryAtElapsedMs: Long? = null,
+    val nextDelayMs: Long = 0L,
+    val lastCause: EndCause? = null,
+) {
+    val pending: Boolean get() = status == RecoveryStatus.WAITING
+    val exhausted: Boolean get() = status == RecoveryStatus.EXHAUSTED
+
+    /** 不依赖 Android 资源的短说明，首页可直接显示或按 status 自行本地化。 */
+    val description: String
+        get() = when (status) {
+            RecoveryStatus.IDLE -> ""
+            RecoveryStatus.WAITING -> "等待自动恢复（第 ${retriesUsed + 1}/$maxRetries 次）"
+            RecoveryStatus.RETRYING -> "正在自动恢复（第 $retriesUsed/$maxRetries 次）"
+            RecoveryStatus.EXHAUSTED -> "自动恢复次数已用尽（$retriesUsed/$maxRetries）"
+        }
+}
+
 /** 状态归并：纯函数。 */
 object ConnectionReducer {
 

@@ -48,6 +48,7 @@ import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.AudioPreferences
 import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
+import io.github.gcbond.openhc.settings.RecoveryPreferences
 import io.github.gcbond.openhc.settings.VideoPreferences
 import io.github.gcbond.openhc.settings.WiredNetworkPreferences
 import io.github.gcbond.openhc.settings.WiredRoute
@@ -98,6 +99,7 @@ class ConnectionController(context: Context) {
 
     private val app: Context = context.applicationContext ?: context
     private val settings = AppSettings(app)
+    private val recoveryPreferences = RecoveryPreferences(app)
     private val worker = HandlerThread("OpenHC-Connection").also { it.start() }
     private val handler = Handler(worker.looper)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -109,6 +111,19 @@ class ConnectionController(context: Context) {
 
     /** 界面看的连接状态。 */
     val state: StateFlow<ConnectionUiState> = mutableState.asStateFlow()
+
+    private val mutableRecoveryState = MutableStateFlow(
+        RecoveryUiState(
+            enabled = recoveryPreferences.enabled,
+            maxRetries = recoveryPreferences.maxRetries,
+        ),
+    )
+
+    /** 有线有限自动恢复状态；不引入新的连接 [Phase]，界面/性能统计可独立读取。 */
+    val recoveryState: StateFlow<RecoveryUiState> = mutableRecoveryState.asStateFlow()
+
+    /** [recoveryState] 的简短别名，供轮询型宿主使用。 */
+    val recovery: StateFlow<RecoveryUiState> get() = recoveryState
 
     private val mutableDecoder = MutableStateFlow<VideoDecoder?>(null)
 
@@ -144,6 +159,15 @@ class ConnectionController(context: Context) {
     private val gate = ReplugGate(REPLUG_ABSENT_MS)
     private var gatePolling = false
 
+    /** 当前用户连接请求已经消耗的自动恢复次数，只在调度线程访问。 */
+    private var recoveryRetriesUsed = 0
+
+    /** 取消旧恢复任务并使其回调失效；每次手动操作/新计划都递增。 */
+    private var recoveryGeneration = 0L
+    private var recoveryRunnable: Runnable? = null
+    private var stableProjectionGeneration = 0L
+    private var stableProjectionRunnable: Runnable? = null
+
     /** 发触摸用，主线程读。 */
     @Volatile
     private var inputTarget: Attempt? = null
@@ -152,8 +176,46 @@ class ConnectionController(context: Context) {
 
     /** 首页「开始」。 */
     fun start() = post {
+        // 待恢复期间 connectionWanted 仍为 true；明确按钮要接管这次请求，先释放旧意图，
+        // 否则 reset 后再走 StartPolicy 会被当成「已经在连接」而忽略，留下没有任务的等待状态。
+        if (attempt == null && mutableRecoveryState.value.status in setOf(RecoveryStatus.WAITING, RecoveryStatus.RETRYING, RecoveryStatus.EXHAUSTED)) {
+            connectionWanted = false
+        }
+        // 用户明确开始代表新一轮连接意图：清掉旧恢复预算和任何待执行的延迟任务。
+        resetRecoveryBudget()
         stoppedWhilePlugged = false
         onStartRequest(StartTrigger.BUTTON)
+    }
+
+    /**
+     * 设置页切换有限恢复后调用。关闭开关或把上限调到已用次数以下会取消待恢复任务，但不重置
+     * 已用预算、不主动创建新连接；下一次明确 [start] 才会开始新一轮。
+     */
+    fun refreshRecoveryPreferences() = post {
+        val current = mutableRecoveryState.value
+        val enabled = recoveryPreferences.enabled
+        val maxRetries = recoveryPreferences.maxRetries
+        val mustCancel = current.status == RecoveryStatus.WAITING &&
+            (!enabled || recoveryRetriesUsed > maxRetries)
+        if (mustCancel) {
+            cancelRecovery(resetBudget = false)
+            // 取消的是一项由旧连接请求持有的等待；不留 connectionWanted=true，避免下一次手动
+            // start 被 StartPolicy 当成「已经在连接」而忽略，也不让前台服务无意义地保活。
+            connectionWanted = false
+            releaseForeground()
+        }
+        val status = when {
+            !enabled -> RecoveryStatus.IDLE
+            recoveryRetriesUsed > maxRetries -> RecoveryStatus.EXHAUSTED
+            current.status == RecoveryStatus.WAITING && !mustCancel -> current.status
+            else -> RecoveryStatus.IDLE
+        }
+        publishRecovery(
+            status,
+            cause = current.lastCause,
+            nextRetryAtElapsedMs = if (status == RecoveryStatus.WAITING) current.nextRetryAtElapsedMs else null,
+            nextDelayMs = if (status == RecoveryStatus.WAITING) current.nextDelayMs else 0L,
+        )
     }
 
     /** 应用被「设备接入」拉起（插线）。手机重新枚举也会走到这里，按 [StartPolicy] 忽略。 */
@@ -180,7 +242,12 @@ class ConnectionController(context: Context) {
             stoppedWhilePlugged = false
             return@post
         }
-        if (attempt == null && !connectionWanted && !stoppedWhilePlugged && gateOpen()) {
+        // 自动恢复等待/耗尽时，回前台或重复 USB 枚举不能把待定预算清掉；只让明确的「开始」按钮重置。
+        val recoveryWaiting = mutableRecoveryState.value.status == RecoveryStatus.WAITING ||
+            mutableRecoveryState.value.status == RecoveryStatus.RETRYING
+        val recoveryExhausted = mutableRecoveryState.value.status == RecoveryStatus.EXHAUSTED
+        if (attempt == null && !connectionWanted && !stoppedWhilePlugged && !recoveryWaiting &&
+            !recoveryExhausted && gateOpen()) {
             DiagLog.i(TAG, "界面回到前台时手机插着：当作刚插上")
             mainHandler.post(start)
         }
@@ -202,6 +269,7 @@ class ConnectionController(context: Context) {
     /** 等拔线重插时，用户坚持马上再试（例如手机其实已经换过）。 */
     fun retryNow() = post {
         if (attempt != null) return@post
+        resetRecoveryBudget()
         gate.disarm()
         connectionWanted = true
         beginAttempt()
@@ -210,6 +278,7 @@ class ConnectionController(context: Context) {
     /** 首页「停止」：本次连接按顺序收尾，不再自动重连。 */
     fun stop() = post {
         connectionWanted = false
+        cancelRecovery(resetBudget = true)
         // 手机还插着时用户点了停止：这次插入不再自动开始，拔下重插（或点开始）再说。
         stoppedWhilePlugged = phonePresent()
         val current = attempt
@@ -231,6 +300,7 @@ class ConnectionController(context: Context) {
     /** 用户确认清除损坏的配对记录：把文件改名留存，然后重新开始。 */
     fun resetTrustStoreAndStart() = post {
         if (attempt != null) return@post
+        resetRecoveryBudget()
         try {
             FileTrustStore.setAside(trustDir, System.currentTimeMillis())?.let {
                 DiagLog.w(TAG, "损坏的配对记录已改名留存为 ${it.name}，之后手机要重新配对")
@@ -447,6 +517,7 @@ class ConnectionController(context: Context) {
     private fun block(notice: Notice) {
         DiagLog.w(TAG, "不能开始：$notice")
         connectionWanted = false
+        cancelRecovery(resetBudget = false)
         apply(ConnectionSignal.Blocked(notice))
         releaseForeground()
     }
@@ -564,6 +635,9 @@ class ConnectionController(context: Context) {
 
         @Volatile
         var inputReady = false
+
+        /** 收到第一帧后视为一次成功投屏，用来重置本轮有限恢复预算。 */
+        var projectionSucceeded = false
     }
 
     /** 视频回调的转接：解码器要等协商出参数才建，建好前到的帧丢掉（第一帧总在 PLAY 之后）。 */
@@ -632,6 +706,13 @@ class ConnectionController(context: Context) {
                 current.touchNegotiated = event.video.touchInput
                 current.keyNegotiated = event.video.keyInput
                 MediaKeys.negotiated(current.keys, current.config.mediaKeyInput, event.video.keyInput)
+            }
+            // 第一帧已经真正投屏：之前失败 attempt 消耗的恢复预算不应形成长期失败环。
+            is SessionEvent.VideoStarted -> {
+                if (!current.projectionSucceeded) {
+                    current.projectionSucceeded = true
+                    scheduleStableProjectionReset(current)
+                }
             }
             // PLAY 只在回控连上后才发：手机接受了 PLAY，回控就绪。
             SessionEvent.PlayAccepted -> {
@@ -835,6 +916,7 @@ class ConnectionController(context: Context) {
         if (current.wired != null && !current.wiredEnded) return
         current.finished = true
         if (attempt === current) {
+            cancelStableProjectionReset()
             attempt = null
             inputTarget = null
         }
@@ -844,12 +926,32 @@ class ConnectionController(context: Context) {
         val authNotTrusted = (cause as? EndCause.Session)?.reason.let {
             it is EndReason.AuthFailed && requiresRePairing(current.authMode, it.failure)
         }
-        val keepConnecting = connectionWanted && current.replugRequired && cause !is EndCause.UserStop && !authNotTrusted
         // 等切换时已经拔下够久：不用再等拔线重插。
         val replugPending = current.replugRequired && !current.replugSatisfied && !authNotTrusted
+        // 只有不需要拔线、手机还在、闸门开放且旧 attempt 已彻底收尾时才允许排队恢复。
+        // WiredRecoveryPolicy 还会再次检查 replugRequired，避免后续改动绕过 ReplugGate。
+        val recoveryPlan = if (!replugPending) {
+            WiredRecoveryPolicy.next(
+                cause = cause,
+                retriesUsed = recoveryRetriesUsed,
+                replugRequired = current.replugRequired,
+                phonePresent = phonePresent(),
+                gateOpen = gateOpen(),
+                connectionWanted = connectionWanted,
+                config = WiredRecoveryConfig(
+                    enabled = recoveryPreferences.enabled,
+                    maxRetries = recoveryPreferences.maxRetries,
+                ),
+            )
+        } else {
+            null
+        }
+        val keepForReplug = current.replugRequired && cause !is EndCause.UserStop && !authNotTrusted
+        val keepConnecting = connectionWanted && cause !is EndCause.UserStop && !authNotTrusted &&
+            (keepForReplug || recoveryPlan != null)
         DiagLog.i(
             TAG,
-            "第 ${current.id} 次连接已收尾：$cause；" + when {
+            "第 ${current.id} 次连接已收尾：${WiredRecoveryPolicy.reasonTag(cause)}；" + when {
                 authNotTrusted -> "免码回连的信任记录缺失或证明失败，停止自动重试；请在手机上删除这台车机再重新配对"
                 !current.replugRequired -> "没有发过 carInfo"
                 replugPending -> "这次插入已经用过，要拔线等 5 秒再插"
@@ -863,10 +965,144 @@ class ConnectionController(context: Context) {
         apply(ConnectionSignal.AttemptFinished(cause, replugPending, keepConnecting))
         if (!keepConnecting) {
             releaseForeground()
+            if (shouldMarkRecoveryExhausted(cause, current.replugRequired, replugPending, authNotTrusted)) {
+                publishRecovery(RecoveryStatus.EXHAUSTED, cause = cause)
+            } else {
+                publishRecovery(RecoveryStatus.IDLE, cause = cause)
+            }
+        } else if (recoveryPlan != null) {
+            scheduleRecovery(recoveryPlan, cause)
         } else if (!replugPending) {
             beginAttempt()
+        } else {
+            publishRecovery(RecoveryStatus.IDLE, cause = cause)
         }
         ensureGatePolling()
+    }
+
+    // ---------------------------------------------------------------- 有线有限自动恢复
+
+    /** 从调度线程读取当前设置并发布，避免 UI 需要碰 SharedPreferences 才能画状态。 */
+    private fun publishRecovery(
+        status: RecoveryStatus,
+        cause: EndCause? = mutableRecoveryState.value.lastCause,
+        nextRetryAtElapsedMs: Long? = null,
+        nextDelayMs: Long = 0L,
+    ) {
+        mutableRecoveryState.value = RecoveryUiState(
+            status = status,
+            enabled = recoveryPreferences.enabled,
+            retriesUsed = recoveryRetriesUsed,
+            maxRetries = recoveryPreferences.maxRetries,
+            nextRetryAtElapsedMs = nextRetryAtElapsedMs,
+            nextDelayMs = nextDelayMs,
+            lastCause = cause,
+        )
+        notifyHost()
+    }
+
+    /** 取消旧延迟任务并使其 token 失效；仅调度线程调用。 */
+    private fun cancelRecovery(resetBudget: Boolean) {
+        recoveryGeneration++
+        recoveryRunnable?.let(handler::removeCallbacks)
+        recoveryRunnable = null
+        if (resetBudget) recoveryRetriesUsed = 0
+        publishRecovery(
+            RecoveryStatus.IDLE,
+            cause = if (resetBudget) null else mutableRecoveryState.value.lastCause,
+        )
+    }
+
+    /** 手动 start 或稳定投屏后的新一轮预算。 */
+    private fun resetRecoveryBudget() {
+        cancelStableProjectionReset()
+        cancelRecovery(resetBudget = true)
+    }
+
+    private fun scheduleStableProjectionReset(current: Attempt) {
+        cancelStableProjectionReset()
+        val generation = ++stableProjectionGeneration
+        val reset = Runnable {
+            if (generation != stableProjectionGeneration || current !== attempt || current.finished ||
+                current.tearingDown || !current.projectionSucceeded
+            ) return@Runnable
+            stableProjectionRunnable = null
+            DiagLog.i(TAG, "投屏已稳定 ${PROJECTION_STABLE_RESET_MS / 1000} 秒，重置自动恢复预算")
+            resetRecoveryBudget()
+        }
+        stableProjectionRunnable = reset
+        handler.postDelayed(reset, PROJECTION_STABLE_RESET_MS)
+    }
+
+    private fun cancelStableProjectionReset() {
+        stableProjectionGeneration++
+        stableProjectionRunnable?.let(handler::removeCallbacks)
+        stableProjectionRunnable = null
+    }
+
+    private fun scheduleRecovery(plan: WiredRecoveryPlan, cause: EndCause) {
+        // maybeFinish 已确认旧 attempt、执行器、有线会话都已结束；这里只保留一个带 generation 的任务。
+        recoveryRetriesUsed = plan.retryNumber
+        val generation = ++recoveryGeneration
+        val dueAt = SystemClock.elapsedRealtime() + plan.delayMillis
+        DiagLog.i(
+            TAG,
+            "自动恢复已排队：原因 ${WiredRecoveryPolicy.reasonTag(cause)}；" +
+                "第 ${plan.retryNumber}/${recoveryPreferences.maxRetries} 次；延迟 ${plan.delayMillis}ms",
+        )
+        val retry = Runnable {
+            if (generation != recoveryGeneration) return@Runnable
+            recoveryRunnable = null
+            if (!connectionWanted || attempt != null) {
+                publishRecovery(RecoveryStatus.IDLE, cause)
+                return@Runnable
+            }
+            if (!recoveryPreferences.enabled || recoveryRetriesUsed > recoveryPreferences.maxRetries) {
+                connectionWanted = false
+                val status = if (recoveryPreferences.enabled) RecoveryStatus.EXHAUSTED else RecoveryStatus.IDLE
+                publishRecovery(status, cause)
+                releaseForeground()
+                return@Runnable
+            }
+            val present = phonePresent()
+            val open = gateOpen()
+            if (!present) {
+                DiagLog.i(TAG, "自动恢复取消：手机当前不在车机上")
+                connectionWanted = false
+                publishRecovery(RecoveryStatus.IDLE, cause)
+                releaseForeground()
+                return@Runnable
+            }
+            if (!open) {
+                // 任何闸门关闭都只能显示既有拔线提示，不能靠延迟任务绕过。
+                publishRecovery(RecoveryStatus.IDLE, cause)
+                apply(ConnectionSignal.ReplugWaiting(unplugged = gate.phoneAway))
+                ensureGatePolling()
+                return@Runnable
+            }
+            publishRecovery(RecoveryStatus.RETRYING, cause)
+            DiagLog.i(TAG, "自动恢复开始：第 ${plan.retryNumber} 次")
+            beginAttempt()
+        }
+        recoveryRunnable = retry
+        publishRecovery(
+            RecoveryStatus.WAITING,
+            cause = cause,
+            nextRetryAtElapsedMs = dueAt,
+            nextDelayMs = plan.delayMillis,
+        )
+        handler.postDelayed(retry, plan.delayMillis)
+    }
+
+    private fun shouldMarkRecoveryExhausted(
+        cause: EndCause,
+        replugRequired: Boolean,
+        replugPending: Boolean,
+        authNotTrusted: Boolean,
+    ): Boolean {
+        if (replugRequired || replugPending || authNotTrusted) return false
+        if (!recoveryPreferences.enabled || !WiredRecoveryPolicy.isTransient(cause)) return false
+        return recoveryRetriesUsed >= recoveryPreferences.maxRetries
     }
 
     // ---------------------------------------------------------------- 拔线重插
@@ -1009,6 +1245,9 @@ class ConnectionController(context: Context) {
         private const val REPLUG_ABSENT_MS = 5_000L
         private const val GATE_POLL_MS = 500L
         private const val WATCH_SLICE_MS = 60_000L
+
+        /** 投屏持续一段时间后才认为连接稳定，避免瞬时 PROJECTING 把失败环预算清零。 */
+        private const val PROJECTION_STABLE_RESET_MS = 30_000L
 
         private const val FOREGROUND_FAILED = "前台服务启动失败"
 
