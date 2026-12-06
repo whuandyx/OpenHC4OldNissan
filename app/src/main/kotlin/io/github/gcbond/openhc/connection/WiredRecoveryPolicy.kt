@@ -56,6 +56,10 @@ object WiredRecoveryPolicy {
     fun blocksAutomaticTrigger(status: RecoveryStatus, trigger: StartTrigger): Boolean =
         status == RecoveryStatus.EXHAUSTED && trigger != StartTrigger.BUTTON
 
+    /** 设置刷新主动取消了待恢复后，任何非按钮触发都必须等用户明确重新开始。 */
+    fun blocksAfterRecoveryCancel(manualStartRequired: Boolean, trigger: StartTrigger): Boolean =
+        manualStartRequired && trigger != StartTrigger.BUTTON
+
     /**
      * 返回下一次恢复计划；没有计划时返回 null。
      *

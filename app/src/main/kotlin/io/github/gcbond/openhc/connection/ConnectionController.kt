@@ -162,6 +162,9 @@ class ConnectionController(context: Context) {
     /** 当前用户连接请求已经消耗的自动恢复次数，只在调度线程访问。 */
     private var recoveryRetriesUsed = 0
 
+    /** 设置刷新主动取消待恢复后，必须由明确的手动开始操作解除；不受 USB 重枚举影响。 */
+    private var recoveryManualStartRequired = false
+
     /** 取消旧恢复任务并使其回调失效；每次手动操作/新计划都递增。 */
     private var recoveryGeneration = 0L
     private var recoveryRunnable: Runnable? = null
@@ -176,6 +179,7 @@ class ConnectionController(context: Context) {
 
     /** 首页「开始」。 */
     fun start() = post {
+        recoveryManualStartRequired = false
         // 待恢复期间 connectionWanted 仍为 true；明确按钮要接管这次请求，先释放旧意图，
         // 否则 reset 后再走 StartPolicy 会被当成「已经在连接」而忽略，留下没有任务的等待状态。
         if (attempt == null && mutableRecoveryState.value.status in setOf(RecoveryStatus.WAITING, RecoveryStatus.RETRYING, RecoveryStatus.EXHAUSTED)) {
@@ -199,6 +203,7 @@ class ConnectionController(context: Context) {
             (!enabled || recoveryRetriesUsed > maxRetries)
         if (mustCancel) {
             cancelRecovery(resetBudget = false)
+            recoveryManualStartRequired = true
             // 取消的是一项由旧连接请求持有的等待；不留 connectionWanted=true，避免下一次手动
             // start 被 StartPolicy 当成「已经在连接」而忽略，也不让前台服务无意义地保活。
             connectionWanted = false
@@ -236,7 +241,7 @@ class ConnectionController(context: Context) {
      */
     fun checkPlug(result: (Boolean) -> Unit) = post {
         val real = attempt == null && !connectionWanted &&
-            mutableRecoveryState.value.status != RecoveryStatus.EXHAUSTED && gateOpen()
+            mutableRecoveryState.value.status != RecoveryStatus.EXHAUSTED && !recoveryManualStartRequired && gateOpen()
         mainHandler.post { result(real) }
     }
 
@@ -253,7 +258,7 @@ class ConnectionController(context: Context) {
             mutableRecoveryState.value.status == RecoveryStatus.RETRYING
         val recoveryExhausted = mutableRecoveryState.value.status == RecoveryStatus.EXHAUSTED
         if (attempt == null && !connectionWanted && !stoppedWhilePlugged && !recoveryWaiting &&
-            !recoveryExhausted && gateOpen()) {
+            !recoveryExhausted && !recoveryManualStartRequired && gateOpen()) {
             DiagLog.i(TAG, "界面回到前台时手机插着：当作刚插上")
             mainHandler.post(start)
         }
@@ -275,6 +280,7 @@ class ConnectionController(context: Context) {
     /** 等拔线重插时，用户坚持马上再试（例如手机其实已经换过）。 */
     fun retryNow() = post {
         if (attempt != null) return@post
+        recoveryManualStartRequired = false
         resetRecoveryBudget()
         gate.disarm()
         connectionWanted = true
@@ -306,6 +312,7 @@ class ConnectionController(context: Context) {
     /** 用户确认清除损坏的配对记录：把文件改名留存，然后重新开始。 */
     fun resetTrustStoreAndStart() = post {
         if (attempt != null) return@post
+        recoveryManualStartRequired = false
         resetRecoveryBudget()
         try {
             FileTrustStore.setAside(trustDir, System.currentTimeMillis())?.let {
@@ -381,6 +388,10 @@ class ConnectionController(context: Context) {
     // ---------------------------------------------------------------- 开始
 
     private fun onStartRequest(trigger: StartTrigger) {
+        if (WiredRecoveryPolicy.blocksAfterRecoveryCancel(recoveryManualStartRequired, trigger)) {
+            DiagLog.i(TAG, "自动恢复已取消，忽略开始请求（$trigger）；请手动点击开始")
+            return
+        }
         if (WiredRecoveryPolicy.blocksAutomaticTrigger(mutableRecoveryState.value.status, trigger)) {
             DiagLog.i(TAG, "恢复次数已耗尽，忽略自动开始请求（$trigger）；请手动点击开始")
             return

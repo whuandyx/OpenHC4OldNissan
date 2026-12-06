@@ -98,4 +98,11 @@ class WiredRecoveryPolicyTest {
         assertFalse(WiredRecoveryPolicy.blocksAutomaticTrigger(RecoveryStatus.EXHAUSTED, StartTrigger.BUTTON))
         assertFalse(WiredRecoveryPolicy.blocksAutomaticTrigger(RecoveryStatus.IDLE, StartTrigger.USB_ATTACH))
     }
+
+    @Test
+    fun cancelledRecoveryRequiresAnExplicitButtonBeforeUsbOrForegroundStarts() {
+        assertTrue(WiredRecoveryPolicy.blocksAfterRecoveryCancel(true, StartTrigger.USB_ATTACH))
+        assertFalse(WiredRecoveryPolicy.blocksAfterRecoveryCancel(true, StartTrigger.BUTTON))
+        assertFalse(WiredRecoveryPolicy.blocksAfterRecoveryCancel(false, StartTrigger.USB_ATTACH))
+    }
 }
