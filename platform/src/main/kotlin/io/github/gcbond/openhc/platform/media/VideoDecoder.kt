@@ -159,7 +159,8 @@ class VideoDecoder @JvmOverloads constructor(
          */
         val decodeMode: DecoderCatalog.Mode = DecoderCatalog.Mode.AUTO,
         /**
-         * 送帧队列最多存几帧（[VideoDecoder.queueAccessUnit] 在非解码线程上调用时先进队列）。
+         * 送帧队列的基准帧数（[VideoDecoder.queueAccessUnit] 在非解码线程上调用时先进队列）。
+         * [backlogMode] 可能在这个基准上进一步收紧或放宽，并增加时间、字节上限。
          *
          * 为什么要有队列：`queueInputBuffer` 是同步的，解码器的输入缓冲被占满时它要等解码器腾出缓冲才返回
          * （实测 rk3399 硬解 1080p 时一次能卡几秒，内核日志连刷 `stream list full wait`）。送帧是在协议线程上做的，
@@ -168,6 +169,8 @@ class VideoDecoder @JvmOverloads constructor(
          * 队列满说明解码器长期跟不上，丢掉整队、等下一个关键帧重新接（继续排队只会让延迟越积越大）。
          */
         val maxQueuedFrames: Int = 8,
+        /** 视频积压处理档位；默认 CLASSIC 保留旧的仅按帧数整队作废行为。 */
+        val backlogMode: VideoBacklogMode = VideoBacklogMode.CLASSIC,
     ) {
         init {
             require(statsIntervalMs > 0) { "statsIntervalMs 必须是正数" }
@@ -269,8 +272,12 @@ class VideoDecoder @JvmOverloads constructor(
      */
     private val queueLock = Any()
     private val queuedFrames = ArrayDeque<QueuedFrame>()
+    /** [queuedFrames] 中帧数据的总字节数，由 [queueLock] 保护。 */
+    private var queuedBytes = 0L
     private val queuedOverflow = java.util.concurrent.atomic.AtomicBoolean(false)
     private val queueOverflowHinted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private val backlogPolicy = VideoBacklogPolicy(options.backlogMode, options.maxQueuedFrames)
 
     /** 最近一帧到达的时间（毫秒，任意线程可读），还没收到过为 -1。 */
     @Volatile
@@ -390,6 +397,12 @@ class VideoDecoder @JvmOverloads constructor(
         if (width > 0 && height > 0) handler.post { DecoderCatalog.candidates(width, height, options.decodeMode) }
     }
 
+    /** 读取尚未交给 MediaCodec 的送帧队列水位，供诊断／设置面板显示；不会等待解码器。 */
+    fun backlogSnapshot(): VideoBacklogSnapshot = synchronized(queueLock) {
+        val oldest = queuedFrames.peekFirst()?.let { (now() - it.enqueuedAtMs).coerceAtLeast(0) } ?: 0L
+        VideoBacklogSnapshot(queuedFrames.size, queuedBytes, oldest)
+    }
+
     /**
      * 视图所在屏幕的刷新时序（[DisplayRefreshRate.timingOf]），上屏节拍用它推算合成器取帧的相位。任意线程，
      * 视图拿到 Surface 时给一次即可。不给的话，周期从 Choreographer 的回调间隔量，帧时间当作刷新时刻，
@@ -494,8 +507,9 @@ class VideoDecoder @JvmOverloads constructor(
      * 返回 true 表示收下了：已经送进解码器，或者在缓存里排队等输入缓冲。不等输入缓冲，除了参数越界不会抛异常：
      * 解码器出的问题都在内部恢复，不打断送帧线程。
      *
-     * 不在解码线程上调用时，帧先复制进送帧队列（上限 [Options.maxQueuedFrames]），由解码线程取出再送，
-     * 调用方（协议线程）不会被 `queueInputBuffer` 阻塞——见 [Options.maxQueuedFrames]。
+     * 不在解码线程上调用时，帧先复制进送帧队列（上限由 [Options.maxQueuedFrames] 和
+     * [Options.backlogMode] 共同决定），由解码线程取出再送，调用方（协议线程）不会被
+     * `queueInputBuffer` 阻塞——见 [Options.maxQueuedFrames]。
      * [streamPtsUs] 是码流里的显示时间戳（微秒），只在 [Options.useStreamTimestamps] 打开时使用，负数表示没有。
      * [afterGap]：这一帧之前码流断过档（[ResyncReason.STREAM_GAP]）。
      */
@@ -503,52 +517,51 @@ class VideoDecoder @JvmOverloads constructor(
     fun queueAccessUnit(data: ByteArray, offset: Int, length: Int, streamPtsUs: Long = -1, afterGap: Boolean = false): Boolean {
         require(offset >= 0 && length >= 0 && offset + length <= data.size) { "范围非法" }
         if (closed) return false
-        lastArrivalMs = now()
+        val arrivalMs = now()
+        lastArrivalMs = arrivalMs
         stats.onInput()
         if (Looper.myLooper() === thread.looper) return feedNow(data, offset, length, streamPtsUs, afterGap)
-        return enqueue(data, offset, length, streamPtsUs, afterGap)
+        return enqueue(data, offset, length, streamPtsUs, afterGap, arrivalMs)
     }
 
     /**
      * 不在解码线程上：复制进队列，让解码线程去送。队列满了整队作废（解码器长期跟不上，继续排队只会让延迟越积越大），
      * 并且要求从下一个关键帧接上——参考帧已经断了，接着解会花屏。
      */
-    private fun enqueue(data: ByteArray, offset: Int, length: Int, streamPtsUs: Long, afterGap: Boolean): Boolean {
-        val frame = QueuedFrame.obtain(length)
+    private fun enqueue(
+        data: ByteArray,
+        offset: Int,
+        length: Int,
+        streamPtsUs: Long,
+        afterGap: Boolean,
+        enqueuedAtMs: Long,
+    ): Boolean {
+        val frame = QueuedFrame.obtain(length, enqueuedAtMs)
         System.arraycopy(data, offset, frame.data, 0, length)
         frame.streamPtsUs = streamPtsUs
         frame.afterGap = afterGap
-        val overflow: Int
+        var overflowed = false
+        var droppedFromQueue = 0
         synchronized(queueLock) {
             if (closed) {
                 frame.release()
                 return false
             }
-            if (queuedFrames.size >= options.maxQueuedFrames) {
-                overflow = queuedFrames.size
+            val oldestAgeMs = queuedFrames.peekFirst()?.let { (now() - it.enqueuedAtMs).coerceAtLeast(0) } ?: -1L
+            if (backlogPolicy.wouldOverflow(queuedFrames.size, queuedBytes, oldestAgeMs, length)) {
+                droppedFromQueue = clearQueuedFramesLocked()
+                overflowed = true
                 // 整队作废的缓冲还回池里，别把池子里的复用额度耗光。
-                while (true) {
-                    val old = queuedFrames.pollFirst() ?: break
-                    old.release()
-                }
                 queuedOverflow.set(true)
             } else {
-                overflow = 0
                 queuedFrames.addLast(frame)
+                queuedBytes += length.toLong()
             }
         }
-        if (overflow > 0) {
+        if (overflowed) {
             // 队列满了：这一帧也一起丢，等关键帧。解码线程上的 feed 会看到 queuedOverflow。
             frame.release()
-            stats.onDropped(overflow + 1)
-            DiagLog.w(TAG, "送帧队列满了（${options.maxQueuedFrames} 帧），作废 $overflow 帧，等下一个关键帧")
-            if (queueOverflowHinted.compareAndSet(false, true)) {
-                DiagLog.w(
-                    TAG,
-                    "解码器跟不上送帧速度：画面会越来越不跟手，严重时会拖断连接。" +
-                        "把设置里的「画面流畅度」降到 30 帧，或把「解码方式」改成软件解码，通常能恢复。",
-                )
-            }
+            reportQueueOverflow(droppedFromQueue + 1)
             return false
         }
         handler.post(drainQueue)
@@ -559,17 +572,61 @@ class VideoDecoder @JvmOverloads constructor(
     private val drainQueue = object : Runnable {
         override fun run() {
             while (true) {
-                val frame = synchronized(queueLock) {
-                    if (closed) return
-                    queuedFrames.pollFirst()
-                } ?: return
+                var frame: QueuedFrame? = null
+                var expired = 0
+                var done = false
+                synchronized(queueLock) {
+                    if (closed) {
+                        done = true
+                    } else {
+                        val first = queuedFrames.peekFirst()
+                        if (first == null) {
+                            done = true
+                        } else {
+                            val maxAge = backlogPolicy.maxAgeMs
+                            val age = now() - first.enqueuedAtMs
+                            if (maxAge != null && age >= maxAge) {
+                                // 时间上限也必须走同一条整队作废路径，不能喂已经失去实时性的 P 帧。
+                                expired = clearQueuedFramesLocked()
+                                queuedOverflow.set(true)
+                            } else {
+                                frame = queuedFrames.pollFirst()
+                                queuedBytes -= frame!!.length.toLong()
+                            }
+                        }
+                    }
+                }
+                if (done) return
+                if (expired > 0) {
+                    reportQueueOverflow(expired)
+                    return
+                }
+                val queued = frame ?: return
                 try {
-                    feedNow(frame.data, 0, frame.length, frame.streamPtsUs, frame.afterGap)
+                    feedNow(queued.data, 0, queued.length, queued.streamPtsUs, queued.afterGap)
                 } catch (e: RuntimeException) {
                     DiagLog.w(TAG, "送队列里的帧时出错", e)
                 }
-                frame.release()
+                queued.release()
             }
+        }
+    }
+
+    /** 队列因任一积压上限作废后统一记数、日志并提示，调用方已置 [queuedOverflow]。 */
+    private fun reportQueueOverflow(dropped: Int) {
+        if (dropped <= 0) return
+        stats.onDropped(dropped)
+        DiagLog.w(
+            TAG,
+            "送帧队列积压超限（${options.backlogMode.key}，${backlogPolicy.maxFrames} 帧），" +
+                "作废 $dropped 帧，等下一个关键帧",
+        )
+        if (queueOverflowHinted.compareAndSet(false, true)) {
+            DiagLog.w(
+                TAG,
+                "解码器跟不上送帧速度：画面会越来越不跟手，严重时会拖断连接。" +
+                    "把设置里的「画面流畅度」降到 30 帧，或把「解码方式」改成软件解码，通常能恢复。",
+            )
         }
     }
 
@@ -592,7 +649,7 @@ class VideoDecoder @JvmOverloads constructor(
     private fun consumeQueueOverflow(): Boolean = queuedOverflow.getAndSet(false)
 
     /** 送帧队列里的一个帧（数据复制出来了，可以离开原缓冲）。 */
-    private class QueuedFrame(private var buffer: ByteArray, val length: Int) {
+    private class QueuedFrame(private var buffer: ByteArray, val length: Int, val enqueuedAtMs: Long) {
         val data: ByteArray get() = buffer
         var streamPtsUs: Long = -1
         var afterGap: Boolean = false
@@ -607,10 +664,10 @@ class VideoDecoder @JvmOverloads constructor(
             private const val MAX_POOLED = 2 * 1024 * 1024
             private val pool = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
 
-            fun obtain(length: Int): QueuedFrame {
+            fun obtain(length: Int, enqueuedAtMs: Long): QueuedFrame {
                 var buffer = pool.poll()
                 while (buffer != null && buffer.size < length) buffer = pool.poll()
-                return QueuedFrame(buffer ?: ByteArray(length), length)
+                return QueuedFrame(buffer ?: ByteArray(length), length, enqueuedAtMs)
             }
 
             private fun recycle(buffer: ByteArray) {
@@ -622,10 +679,7 @@ class VideoDecoder @JvmOverloads constructor(
     /** 换一路新码流（例如重新协商之后）：释放解码器，忘掉记下的参数集，等下一个关键帧。 */
     fun reset() {
         synchronized(queueLock) {
-            while (true) {
-                val old = queuedFrames.pollFirst() ?: break
-                old.release()
-            }
+            clearQueuedFramesLocked()
         }
         queuedOverflow.set(false)
         queueOverflowHinted.set(false)
@@ -649,16 +703,25 @@ class VideoDecoder @JvmOverloads constructor(
         }
         handler.removeCallbacksAndMessages(null)
         synchronized(queueLock) {
-            while (true) {
-                val old = queuedFrames.pollFirst() ?: break
-                old.release()
-            }
+            clearQueuedFramesLocked()
         }
         // 刷新回调登记在解码线程的 Choreographer 上，也在那个线程上撤掉（退出前会执行已经到时的消息）。
         handler.post { choreographer?.removeFrameCallback(vsyncCallback) }
         // quitSafely 是 API 18 才有；低版本在 PlatformCompat 里退化成 quit()。
         PlatformCompat.quitThread(thread)
         DiagLog.i(TAG, "视频解码器已关闭")
+    }
+
+    /** [queueLock] 内调用：清空送帧队列并准确归零字节计数。 */
+    private fun clearQueuedFramesLocked(): Int {
+        var count = 0
+        while (true) {
+            val old = queuedFrames.pollFirst() ?: break
+            old.release()
+            count++
+        }
+        queuedBytes = 0L
+        return count
     }
 
     // ---------------------------------------------------------------- 送帧
