@@ -376,6 +376,18 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
+        val backlogModes = io.github.gcbond.openhc.platform.media.VideoBacklogMode.entries
+        rows += choiceRow(
+            title = context.getString(R.string.settings_video_backlog),
+            options = backlogModes.map { mode -> context.getString(when (mode) {
+                io.github.gcbond.openhc.platform.media.VideoBacklogMode.CLASSIC -> R.string.settings_video_backlog_classic
+                io.github.gcbond.openhc.platform.media.VideoBacklogMode.LOW_LATENCY -> R.string.settings_video_backlog_latency
+                io.github.gcbond.openhc.platform.media.VideoBacklogMode.SMOOTH -> R.string.settings_video_backlog_smooth
+            }) },
+            selected = backlogModes.indexOf(videoPrefs.backlogMode).coerceAtLeast(0),
+            description = context.getString(R.string.settings_video_backlog_hint),
+        ) { videoPrefs.backlogMode = backlogModes[it]; rebuild() }
+
         // 清晰度。
         val clarityPrefs = ClarityPreferences(context)
         val clarities = VideoClarity.entries
@@ -411,6 +423,14 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             settings.fullScreen = it
             rebuild()
         }
+
+        val performance = io.github.gcbond.openhc.settings.PerformancePreferences(context)
+        rows += switchRow(
+            context = context,
+            title = context.getString(R.string.performance_projection_button),
+            description = context.getString(R.string.performance_projection_hint),
+            checked = performance.projectionButton,
+        ) { performance.projectionButton = it; rebuild() }
 
         return settingsGroup(context, context.getString(R.string.settings_group_picture), showTitle = !railMode, rows = rows)
     }
@@ -915,6 +935,27 @@ internal class SettingsView(context: Context) : ScrollView(context) {
 
     private fun bootGroup(settings: AppSettings, rebuild: () -> Unit, compact: Boolean): View {
         val rows = mutableListOf<View>()
+
+        val recovery = io.github.gcbond.openhc.settings.RecoveryPreferences(context)
+        fun recoveryChanged() {
+            (context.applicationContext as io.github.gcbond.openhc.OpenHcApp).connection.refreshRecoveryPreferences()
+            rebuild()
+        }
+        rows += switchRow(
+            context = context,
+            title = context.getString(R.string.settings_recovery_enabled),
+            description = context.getString(R.string.settings_recovery_hint),
+            checked = recovery.enabled,
+        ) { recovery.enabled = it; recoveryChanged() }
+        if (recovery.enabled) {
+            val retries = listOf(1, 2, 3)
+            rows += choiceRow(
+                title = context.getString(R.string.settings_recovery_retries),
+                options = retries.map { context.getString(R.string.settings_recovery_retry_count, it) },
+                selected = retries.indexOf(recovery.maxRetries).coerceAtLeast(0),
+                description = context.getString(R.string.settings_recovery_backoff),
+            ) { recovery.maxRetries = retries[it]; recoveryChanged() }
+        }
 
         val enabled = BootStart.isEnabled(context)
         val silent = BootStart.isSilent(context)

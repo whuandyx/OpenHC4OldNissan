@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import io.github.gcbond.openhc.platform.media.DecoderCatalog
 import io.github.gcbond.openhc.platform.media.VideoDecoder
+import io.github.gcbond.openhc.platform.media.VideoBacklogMode
 
 /**
  * 画面相关的调试设置（单独一个 SharedPreferences 文件）。改动在下一次连接时生效。任意线程可读写。
@@ -34,9 +35,14 @@ class VideoPreferences(context: Context) {
     /** 是不是选了软件解码（设置页和协商帧率都要看它）。 */
     val softwareDecode: Boolean get() = decodeMode == DecoderCatalog.Mode.SOFTWARE_ONLY
 
+    var backlogMode: VideoBacklogMode
+        get() = VideoBacklogMode.entries.firstOrNull { it.key == prefs.getString("backlog_mode", null) }
+            ?: VideoBacklogMode.CLASSIC
+        set(value) = prefs.edit { putString("backlog_mode", value.key) }
+
     /** 下一次连接的解码器选项。 */
     fun decoderOptions(): VideoDecoder.Options =
-        VideoDecoder.Options(framePacing = framePacing, decodeMode = decodeMode)
+        VideoDecoder.Options(framePacing = framePacing, decodeMode = decodeMode, backlogMode = backlogMode)
 
     private companion object {
         const val FILE = "openhc-video"

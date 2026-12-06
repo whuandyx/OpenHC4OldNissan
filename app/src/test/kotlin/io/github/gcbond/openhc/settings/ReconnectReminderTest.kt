@@ -8,6 +8,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReconnectReminderTest {
+    @Test
+    fun backlogChangeRequiresReconnect() {
+        val before = snapshot(PendingSetting.VIDEO_BACKLOG to "classic")
+        val after = snapshot(PendingSetting.VIDEO_BACKLOG to "low_latency")
+        assertEquals(listOf(PendingSetting.VIDEO_BACKLOG), ReconnectReminder.changed(before, after, true, false))
+    }
 
     @Test
     fun audioModeChangeRequiresReconnect() {

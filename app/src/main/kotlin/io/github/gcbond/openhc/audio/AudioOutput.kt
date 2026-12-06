@@ -53,6 +53,9 @@ internal class AudioOutput(
     private val lock = Any()
     private val prefs = AudioPreferences(app)
     private val tuning: AudioTuning = prefs.playbackTuning()
+    private val performanceToken = AudioPerformanceStore.begin(attemptId)
+    private var performanceAt = 0L
+    private val playbackFailures = java.util.concurrent.atomic.AtomicInteger()
 
     /** 抓包到第一次有音频回调时才建（没声明扬声器、手机没要声音的连接不用开线程和文件）。 */
     private var capture: AudioCapture? = null
@@ -101,6 +104,7 @@ internal class AudioOutput(
         private var finished = false
 
         override fun onAudioPlayerEvent(event: AudioPlayer.Event) {
+            if (event is AudioPlayer.Event.Failed) playbackFailures.incrementAndGet()
             DiagnosticLog.log(TAG, "[$attemptId] ${label()}播放器：$event")
             when (event) {
                 is AudioPlayer.Event.Started, is AudioPlayer.Event.Resumed -> sound(true)
@@ -224,6 +228,7 @@ internal class AudioOutput(
                 AudioCodec.AAC -> target.queueAac(packet.data, packet.offset, packet.length)
             }
             stream.packets++
+            publishPerformanceLocked()
             if (stream.packets % STATS_EVERY == 0L) {
                 val underruns = target.trackUnderruns?.let { "，音轨欠载 $it 次" } ?: ""
                 val dup = if (supersededPackets > 0) "，控制连接重复丢 $supersededPackets 包" else ""
@@ -254,6 +259,8 @@ internal class AudioOutput(
         val all = synchronized(lock) {
             if (closed) return
             closed = true
+            publishPerformanceLocked(force = true)
+            AudioPerformanceStore.end(performanceToken)
             streams.values.toList().also { streams.clear() }
         }
         for (stream in all) stream.finish()
@@ -263,6 +270,23 @@ internal class AudioOutput(
     }
 
     // ---------------- 内部 ----------------
+
+    /** 调用方持有 lock；每秒最多两份，不逐包格式化日志或分配统计对象。 */
+    private fun publishPerformanceLocked(force: Boolean = false) {
+        if (!force && !AudioPerformanceStore.observing) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - performanceAt < 500) return
+        performanceAt = now
+        AudioPerformanceStore.publish(performanceToken, AudioPerformance(
+            attemptId, now, !closed, streams.values.map { stream ->
+                val player = stream.player
+                AudioLanePerformance(stream.usage.label, player.tuning.playbackMode.key,
+                    player.queuedMillis, player.latency, player.starvations, player.droppedMillis,
+                    player.trimmedMillis + player.startTrimmedMillis, player.trackUnderruns,
+                    player.format.toString(), stream.packets)
+            }, playbackFailures.get(),
+        ))
+    }
 
     private fun capture(): AudioCapture? = synchronized(lock) {
         if (closed) return null

@@ -34,6 +34,9 @@ internal class HomeActions(
     val onResetTrustStore: () -> Unit,
     /** 车机上插着手机没在连（点过停止、还没同意 VPN 授权）：给出「连接插着的手机」。 */
     val phonePlugged: () -> Boolean = { false },
+    val onPerformance: () -> Unit = {},
+    val recoveryMessage: String = "",
+    val recoveryPending: Boolean = false,
 )
 
 /** 首页「连接手机」卡片上的无线操作。 */
@@ -120,6 +123,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 context,
                 start = listOf(
                     topBarButton(context, context.getString(R.string.action_settings), glyph = Glyphs.Gear, onClick = onOpenSettings),
+                    topBarButton(context, context.getString(R.string.performance_title), onClick = actions.onPerformance),
                 ),
                 end = listOf(
                     appMark(context),
@@ -132,6 +136,11 @@ internal class HomeView(context: Context) : ScrollView(context) {
             },
         )
         identityNotice(identity)?.let { root.addView(it) }
+        if (actions.recoveryMessage.isNotEmpty()) {
+            root.addView(context.textView(actions.recoveryMessage, sizeSp = 14f, color = Palette.Warn).apply {
+                setPadding(context.dp(8f), context.dp(6f), context.dp(8f), context.dp(6f))
+            })
+        }
         homeBanners(wiredState, wireless, wiredOnly, wirelessActions)?.let {
             root.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(if (compact) 12f else 20f)
@@ -638,6 +647,12 @@ internal class HomeView(context: Context) : ScrollView(context) {
         lastPhone: String?,
         quickConnect: Boolean,
     ): List<View> {
+        if (actions.recoveryPending) {
+            return listOf(
+                pillButton(context, context.getString(R.string.action_retry_now), onClick = actions.onStart),
+                pillButton(context, context.getString(R.string.action_stop), primary = false, onClick = actions.onStop),
+            )
+        }
         if (wired.notice == Notice.VpnConsentRequired) {
             // 「总是 TUN」档下授权是必须的，按钮上就不再写「可选」。
             val tunOnly = WiredNetworkPreferences(context).mode == WiredNetworkMode.TUN

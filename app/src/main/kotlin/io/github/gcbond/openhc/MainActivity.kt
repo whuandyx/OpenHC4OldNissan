@@ -82,6 +82,7 @@ class MainActivity : Activity() {
     private var homeView: HomeView? = null
     private var settingsView: SettingsView? = null
     private var projectionView: ProjectionView? = null
+    private var performanceDialog: io.github.gcbond.openhc.ui.PerformanceDialog? = null
 
     private var screen = Screen.HOME
     private var projectionWireless = false
@@ -117,6 +118,7 @@ class MainActivity : Activity() {
         val s = CoroutineScope(Dispatchers.Main + j)
         scope = s
         s.launch { controller.state.collect { renderCurrent() } }
+        s.launch { controller.recoveryState.collect { if (screen == Screen.HOME) renderCurrent() } }
         s.launch { wireless.state.collect { renderCurrent() } }
         s.launch { controller.decoder.collect { renderCurrent() } }
         s.launch { wireless.decoder.collect { renderCurrent() } }
@@ -126,6 +128,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        performanceDialog?.dismiss()
         job?.cancel()
         projectionView?.attachDecoder(null)
         super.onDestroy()
@@ -181,6 +184,9 @@ class MainActivity : Activity() {
                 onGrantVpn = { requestStart(StartKind.START) },
                 onResetTrustStore = { controller.resetTrustStoreAndStart() },
                 phonePlugged = { controller.phonePlugged() },
+                onPerformance = ::showPerformance,
+                recoveryMessage = io.github.gcbond.openhc.ui.recoveryMessage(controller.recoveryState.value),
+                recoveryPending = controller.recoveryState.value.pending,
             ),
             wirelessActions = WirelessActions(
                 onStart = { wirelessStart.start() },
@@ -279,6 +285,7 @@ class MainActivity : Activity() {
             when (key) {
                 PendingSetting.FPS -> settings.fps.toString()
                 PendingSetting.RESOLUTION -> settings.resolutionScalePercent.toString()
+                PendingSetting.VIDEO_BACKLOG -> io.github.gcbond.openhc.settings.VideoPreferences(this).backlogMode.key
                 PendingSetting.UI_SCALE -> settings.uiScalePercent.toString()
                 PendingSetting.CLARITY -> ClarityPreferences(this).clarity.name
                 PendingSetting.FULL_SCREEN -> settings.fullScreen.toString()
@@ -301,6 +308,7 @@ class MainActivity : Activity() {
     private fun PendingSetting.label(): Int = when (this) {
         PendingSetting.FPS -> R.string.settings_fps
         PendingSetting.RESOLUTION -> R.string.settings_resolution
+        PendingSetting.VIDEO_BACKLOG -> R.string.settings_video_backlog
         PendingSetting.UI_SCALE -> R.string.settings_ui_scale
         PendingSetting.CLARITY -> R.string.settings_clarity
         PendingSetting.FULL_SCREEN -> R.string.settings_full_screen
@@ -376,6 +384,19 @@ class MainActivity : Activity() {
 
         val frame = FrameLayout(this).apply { setBackgroundColor(android.graphics.Color.BLACK) }
         frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        if (io.github.gcbond.openhc.settings.PerformancePreferences(this).projectionButton) {
+            frame.addView(TextView(this).apply {
+                text = getString(R.string.performance_title)
+                textSize = 12f
+                setTextColor(android.graphics.Color.WHITE)
+                setBackgroundColor(0xBB000000.toInt())
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setOnClickListener { showPerformance() }
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP or android.view.Gravity.RIGHT).apply {
+                topMargin = dp(8); rightMargin = dp(8)
+            })
+        }
 
         val message = when {
             !state.firstFrame -> getString(R.string.projection_waiting_frame)
@@ -436,8 +457,50 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        performanceDialog?.dismiss()
         io.github.gcbond.openhc.connection.CarHome.detach(this)
         super.onPause()
+    }
+
+    private fun showPerformance() {
+        performanceDialog?.dismiss()
+        performanceDialog = io.github.gcbond.openhc.ui.PerformanceDialog(this) {
+            val state = controller.state.value
+            val decoder = controller.decoder.value
+            val audio = io.github.gcbond.openhc.audio.AudioPerformanceStore.latest
+            buildString {
+                append("版本：${BuildConfig.VERSION_NAME}\n")
+                append("有线第 ${state.attempt} 次连接：${io.github.gcbond.openhc.ui.phaseTitle(this@MainActivity, state.phase)}\n")
+                append("协商：${state.video?.let { "${it.width}×${it.height} @ ${it.fps}fps" } ?: "尚未协商"}\n\n")
+                val recovery = controller.recoveryState.value
+                append("自动恢复：${if (recovery.enabled) "开启" else "关闭"}，已用 ${recovery.retriesUsed}/${recovery.maxRetries} 次\n")
+                append(io.github.gcbond.openhc.ui.recoveryMessage(recovery))
+                recovery.nextRetryAtElapsedMs?.let {
+                    append("\n距离重试：${((it - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0) + 999) / 1000}s")
+                }
+                append("\n\n")
+                append("视频（最近统计窗口）\n")
+                append(decoder?.lastStats?.toString() ?: "尚无解码统计")
+                decoder?.backlogSnapshot()?.let { backlog ->
+                    append("\n待送解码：${backlog.queuedFrames} 帧／${backlog.queuedBytes / 1024} KiB，最老等待 ${backlog.oldestWaitMs}ms")
+                }
+                append("\n旧系统上屏回调不可用时显示 -，不表示没有画面。\n\n")
+                append("音频\n")
+                if (audio == null || audio.attempt != state.attempt) {
+                    append("本次连接尚无音频统计")
+                } else {
+                    val age = if (audio.sampledAtMillis > 0) (android.os.SystemClock.elapsedRealtime() - audio.sampledAtMillis) / 1000 else -1
+                    append("${if (audio.active) "会话中" else "已结束"}；采样距今 ${if (age >= 0) "${age}s" else "未知"}，播放错误 ${audio.failures} 次\n")
+                    if (audio.lanes.isEmpty()) append("尚无音频流\n")
+                    for (lane in audio.lanes) {
+                        append("${lane.usage} [${lane.mode}] 队列 ${lane.queuedMillis}ms，放空 ${lane.starvations} 次\n")
+                        append("${lane.format}，已收 ${lane.packets} 包\n")
+                        append("超限丢 ${lane.droppedMillis}ms／削峰丢 ${lane.trimmedMillis}ms，系统欠载 ${lane.underruns?.toString() ?: "未知"}\n")
+                        append("${lane.latency ?: "延迟尚不可用"}\n")
+                    }
+                }
+            }
+        }.show()
     }
 
     private fun navigationBarHeight(): Int {

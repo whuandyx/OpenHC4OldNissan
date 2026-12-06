@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_recovery_enabled">有线异常自动恢复（试验）</string>
+    <string name="settings_recovery_hint">仅对允许重试的临时故障，在旧连接收尾后有限重试。需要拔线重插、重新配对或授权时仍需手动处理；点击停止会取消恢复。默认关闭。</string>
+    <string name="settings_recovery_retries">最多自动重试</string>
+    <string name="settings_recovery_retry_count">%1$d 次</string>
+    <string name="settings_recovery_backoff">依次等待 2、5、10 秒；只重试所选次数。关闭开关立即取消等待。</string>
+</resources>

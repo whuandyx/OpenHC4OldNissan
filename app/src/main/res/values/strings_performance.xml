@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="performance_title">性能统计</string>
+    <string name="performance_record">记录当前统计</string>
+    <string name="performance_recorded">已记录，可通过设置导出诊断日志（需开启记录连接日志）</string>
+    <string name="performance_log_disabled">尚未记录，请先在设置中开启“记录连接日志”</string>
+    <string name="performance_projection_button">投屏时显示统计入口</string>
+    <string name="performance_projection_hint">在投屏右上角显示性能统计按钮。面板打开时每秒刷新，关闭后停止采样；首页也可打开。</string>
+</resources>

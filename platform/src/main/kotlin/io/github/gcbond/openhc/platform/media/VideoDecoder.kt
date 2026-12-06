@@ -522,10 +522,11 @@ class VideoDecoder @JvmOverloads constructor(
         lastArrivalMs = arrivalMs
         stats.onInput()
         if (Looper.myLooper() === thread.looper) {
-            // 直接送解码线程的帧也是溢出后的第一帧候选；在锁内消费 pending，不能让 feedNow
-            // 在稍后无条件抢走属于队列中另一帧的重同步标记。
-            val gap = synchronized(queueLock) { queuedOverflow.bind(afterGap) }
-            return feedNow(data, offset, length, streamPtsUs, gap)
+            // 已有排队帧时保持顺序，避免越过已绑定断档标记的帧；空队列才可直接送。
+            val gap = synchronized(queueLock) {
+                if (queuedFrames.isEmpty()) queuedOverflow.bind(afterGap) else null
+            }
+            if (gap != null) return feedNow(data, offset, length, streamPtsUs, gap)
         }
         return enqueue(data, offset, length, streamPtsUs, afterGap, arrivalMs)
     }

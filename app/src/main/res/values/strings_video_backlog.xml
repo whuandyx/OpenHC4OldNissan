@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_video_backlog">视频积压处理</string>
+    <string name="settings_video_backlog_classic">原有策略</string>
+    <string name="settings_video_backlog_latency">低延迟优先</string>
+    <string name="settings_video_backlog_smooth">流畅优先</string>
+    <string name="settings_video_backlog_hint">低延迟优先更早清理过时画面，可能更常等待关键帧；流畅优先容忍较多缓冲，可能增加延迟。解码长期跟不上仍应降低分辨率和帧率；下次连接生效。</string>
+</resources>
