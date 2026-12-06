@@ -61,4 +61,36 @@ class VideoBacklogPolicyTest {
     fun decoderOptionsDefaultToClassicForSourceCompatibility() {
         assertEquals(VideoBacklogMode.CLASSIC, VideoDecoder.Options().backlogMode)
     }
+
+    @Test
+    fun overflowAfterPoppingAOnlyBReceivesThePendingGap() {
+        val pending = VideoBacklogGap()
+        val queue = ArrayDeque<String>()
+        queue.addLast("A")
+        queue.addLast("D")
+
+        // drainQueue 已经取出 A；随后生产者清掉仍排队的 D 并记录溢出。
+        val a = queue.removeFirst()
+        queue.clear()
+        pending.markOverflow()
+        queue.addLast("B")
+
+        // A 的 feed 不接触未来的 pending；队列中真正留下的 B 才绑定它。
+        val aAfterGap = false
+        val b = queue.removeFirst()
+        val bAfterGap = pending.bind(false)
+        assertEquals("A", a)
+        assertEquals("B", b)
+        assertFalse(aAfterGap)
+        assertTrue(bAfterGap)
+        assertFalse(pending.bind(false), "pending 只能绑定一次")
+    }
+
+    @Test
+    fun explicitGapMergesAndConsumesPendingGap() {
+        val pending = VideoBacklogGap()
+        pending.markOverflow()
+        assertTrue(pending.bind(true))
+        assertFalse(pending.bind(false), "显式断档也必须清掉 pending")
+    }
 }

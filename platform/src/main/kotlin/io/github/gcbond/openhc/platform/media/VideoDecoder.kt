@@ -274,7 +274,8 @@ class VideoDecoder @JvmOverloads constructor(
     private val queuedFrames = ArrayDeque<QueuedFrame>()
     /** [queuedFrames] 中帧数据的总字节数，由 [queueLock] 保护。 */
     private var queuedBytes = 0L
-    private val queuedOverflow = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** 只在 [queueLock] 内绑定到真正保留下来的下一帧。 */
+    private val queuedOverflow = VideoBacklogGap()
     private val queueOverflowHinted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val backlogPolicy = VideoBacklogPolicy(options.backlogMode, options.maxQueuedFrames)
@@ -520,7 +521,12 @@ class VideoDecoder @JvmOverloads constructor(
         val arrivalMs = now()
         lastArrivalMs = arrivalMs
         stats.onInput()
-        if (Looper.myLooper() === thread.looper) return feedNow(data, offset, length, streamPtsUs, afterGap)
+        if (Looper.myLooper() === thread.looper) {
+            // 直接送解码线程的帧也是溢出后的第一帧候选；在锁内消费 pending，不能让 feedNow
+            // 在稍后无条件抢走属于队列中另一帧的重同步标记。
+            val gap = synchronized(queueLock) { queuedOverflow.bind(afterGap) }
+            return feedNow(data, offset, length, streamPtsUs, gap)
+        }
         return enqueue(data, offset, length, streamPtsUs, afterGap, arrivalMs)
     }
 
@@ -552,8 +558,10 @@ class VideoDecoder @JvmOverloads constructor(
                 droppedFromQueue = clearQueuedFramesLocked()
                 overflowed = true
                 // 整队作废的缓冲还回池里，别把池子里的复用额度耗光。
-                queuedOverflow.set(true)
+                queuedOverflow.markOverflow()
             } else {
+                // 只有真正入队的这一帧才能接住刚发生的断档；被丢掉的当前帧不能消费 pending。
+                frame.afterGap = queuedOverflow.bind(frame.afterGap)
                 queuedFrames.addLast(frame)
                 queuedBytes += length.toLong()
             }
@@ -588,7 +596,7 @@ class VideoDecoder @JvmOverloads constructor(
                             if (maxAge != null && age >= maxAge) {
                                 // 时间上限也必须走同一条整队作废路径，不能喂已经失去实时性的 P 帧。
                                 expired = clearQueuedFramesLocked()
-                                queuedOverflow.set(true)
+                                queuedOverflow.markOverflow()
                             } else {
                                 frame = queuedFrames.pollFirst()
                                 queuedBytes -= frame!!.length.toLong()
@@ -634,10 +642,8 @@ class VideoDecoder @JvmOverloads constructor(
     private fun feedNow(data: ByteArray, offset: Int, length: Int, streamPtsUs: Long, afterGap: Boolean): Boolean {
         scan.scan(data, offset, length)
         if (scan.sliceCount > 0) stats.onArrival(System.nanoTime(), streamPtsUs)
-        // 队列溢出过：参考帧断了，从关键帧重新接（关键帧之前的一律丢）。
-        val gap = afterGap || consumeQueueOverflow()
         return try {
-            lock.withLock { !closed && feedLocked(data, offset, length, streamPtsUs, gap) }
+            lock.withLock { !closed && feedLocked(data, offset, length, streamPtsUs, afterGap) }
         } catch (e: RuntimeException) {
             DiagLog.w(TAG, "送帧时出现意外异常，释放解码器", e)
             lock.withLock { if (!closed) teardownLocked(ResyncReason.DECODER_ERROR) }
@@ -645,8 +651,6 @@ class VideoDecoder @JvmOverloads constructor(
             false
         }
     }
-
-    private fun consumeQueueOverflow(): Boolean = queuedOverflow.getAndSet(false)
 
     /** 送帧队列里的一个帧（数据复制出来了，可以离开原缓冲）。 */
     private class QueuedFrame(private var buffer: ByteArray, val length: Int, val enqueuedAtMs: Long) {
@@ -680,8 +684,8 @@ class VideoDecoder @JvmOverloads constructor(
     fun reset() {
         synchronized(queueLock) {
             clearQueuedFramesLocked()
+            queuedOverflow.clear()
         }
-        queuedOverflow.set(false)
         queueOverflowHinted.set(false)
         lock.withLock {
             if (closed) return
@@ -704,6 +708,7 @@ class VideoDecoder @JvmOverloads constructor(
         handler.removeCallbacksAndMessages(null)
         synchronized(queueLock) {
             clearQueuedFramesLocked()
+            queuedOverflow.clear()
         }
         // 刷新回调登记在解码线程的 Choreographer 上，也在那个线程上撤掉（退出前会执行已经到时的消息）。
         handler.post { choreographer?.removeFrameCallback(vsyncCallback) }

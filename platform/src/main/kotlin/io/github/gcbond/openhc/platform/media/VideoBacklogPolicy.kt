@@ -26,6 +26,29 @@ data class VideoBacklogSnapshot(
 )
 
 /**
+ * 送帧队列溢出后的重同步标记。调用方须在 queueLock 内使用：标记只会绑定到
+ * 溢出后真正被保留下来的下一帧，已经出队的旧帧不会误消费未来的丢帧事件。
+ */
+internal class VideoBacklogGap {
+    private var pending = false
+
+    fun markOverflow() {
+        pending = true
+    }
+
+    /** 显式断档也会清掉 pending，避免同一个事件留给后续帧再次触发。 */
+    fun bind(explicitAfterGap: Boolean): Boolean {
+        val wasPending = pending
+        pending = false
+        return explicitAfterGap || wasPending
+    }
+
+    fun clear() {
+        pending = false
+    }
+}
+
+/**
  * 纯逻辑的送帧队列上限。VideoDecoder 只用 [wouldOverflow] 决定是否整队作废，
  * 所以丢帧后一定会沿用已有的等待关键帧恢复路径，不会在参考链断开后继续送 P 帧。
  *
