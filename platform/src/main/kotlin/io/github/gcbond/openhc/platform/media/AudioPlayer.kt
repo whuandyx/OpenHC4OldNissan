@@ -143,6 +143,7 @@ class AudioPlayer(
     private var trackFrameBytes = 4
     private var framesWritten = 0L
     private var playing = false
+    private var smoother: PcmTransitionSmoother? = null
     private var started = false
     private var dead = false
     private var decoder: MediaCodec? = null
@@ -256,6 +257,8 @@ class AudioPlayer(
                     if (playing) decoder?.let { drainQuietly(it, 0L) }
                     checkStarved()
                 } else {
+                    // AAC 输出可能还含上一输入帧，不能把压缩块边界当作 PCM 输出边界。
+                    if (chunk.discontinuity && format.encoding == Encoding.PCM_16) smoother?.bridge()
                     when (format.encoding) {
                         Encoding.PCM_16 -> writePcm(chunk.data, 0, chunk.data.size)
                         Encoding.AAC -> decode(chunk.data)
@@ -293,6 +296,7 @@ class AudioPlayer(
         track = created
         trackRate = sampleRate
         trackChannels = channels
+        smoother = tuning.transitionMillis.takeIf { it > 0 }?.let { PcmTransitionSmoother(sampleRate, channels, it) }
         trackFrameBytes = frameBytes
         framesWritten = 0
         playing = false
@@ -349,28 +353,30 @@ class AudioPlayer(
     /** 写一段 16 位小端 PCM；没在放就先开始放（数据已经攒够了才会到这里）。 */
     private fun writePcm(data: ByteArray, offset: Int, length: Int) {
         val t = track ?: return
+        if (length == 0) return
+        val beginning = !playing
+        val buffered = (queue.bufferedFrames + length / trackFrameBytes) * 1000 / trackRate
         if (!playing) {
+            smoother?.reset()
             t.play()
             playing = true
-            val buffered = (queue.bufferedFrames + length / trackFrameBytes) * 1000 / trackRate
+        }
+        smoother?.process(data, offset, length)
+        val result = PcmWriteLoop.write(
+            length = length, frameBytes = trackFrameBytes,
+            closed = { closed },
+            output = { done, count -> io.github.gcbond.openhc.platform.compat.PlatformCompat.writeBlocking(t, data, offset + done, count) },
+            idle = { Thread.sleep(5) },
+            clockMillis = { System.nanoTime() / 1_000_000 },
+        )
+        framesWritten += result.bytes / trackFrameBytes
+        if (beginning && result.bytes > 0) {
             if (!started) {
                 started = true
                 emit(Event.Started(buffered))
-            } else {
-                emit(Event.Resumed(buffered))
-            }
+            } else emit(Event.Resumed(buffered))
         }
-        var done = 0
-        while (done < length && !closed) {
-            val n = io.github.gcbond.openhc.platform.compat.PlatformCompat.writeBlocking(t, data, offset + done, length - done)
-            if (n < 0) {
-                fatal("AudioTrack.write 返回 $n")
-                return
-            }
-            if (n == 0) break
-            done += n
-        }
-        framesWritten += done / trackFrameBytes
+        result.failure?.let { fatal(it) }
     }
 
     /** 调用方要的音量变了（或刚建好音轨，[force]）就设到音轨上。 */

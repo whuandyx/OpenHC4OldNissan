@@ -11,6 +11,7 @@ import io.github.gcbond.openhc.core.session.AudioSettings
 import io.github.gcbond.openhc.core.session.MicSettings
 import io.github.gcbond.openhc.platform.media.AudioStreamChoice
 import io.github.gcbond.openhc.platform.media.AudioTuning
+import io.github.gcbond.openhc.platform.media.AudioPlaybackMode
 
 /**
  * 声音相关的设置（单独一个 SharedPreferences 文件）。改动在下一次连接时生效。任意线程可读写。
@@ -49,6 +50,11 @@ class AudioPreferences(context: Context) {
     var delayMillis: Int
         get() = prefs.getInt(KEY_DELAY, 0).takeIf { it in DELAY_CHOICES } ?: 0
         set(value) = prefs.edit { putInt(KEY_DELAY, if (value in DELAY_CHOICES) value else 0) }
+
+    /** 播放模式，默认保留原有策略；稳定模式需重连后生效。 */
+    var playbackMode: AudioPlaybackMode
+        get() = AudioPlaybackMode.parse(prefs.getString(KEY_PLAYBACK_MODE, null))
+        set(value) = prefs.edit { putString(KEY_PLAYBACK_MODE, value.key) }
 
     /** 调试：安卓 8.0 起向系统要低延迟的输出路径。默认开；关掉用来对比延迟。 */
     var lowLatency: Boolean
@@ -128,7 +134,7 @@ class AudioPreferences(context: Context) {
     }
 
     /** 下一次连接的播放参数：缓冲默认最低，加上声音延后；音乐、导航各放到哪个声道。 */
-    fun playbackTuning(): AudioTuning = AudioTuning(
+    fun playbackTuning(): AudioTuning = playbackMode.tuning(
         extraDelayMillis = delayMillis,
         lowLatency = lowLatency,
         mediaStream = mediaStream,
@@ -150,6 +156,7 @@ class AudioPreferences(context: Context) {
         private const val MAX_UDP_PHONES = 32
         private const val KEY_MULTI_BUS = "debug_multi_bus"
         private const val KEY_DELAY = "delay_millis"
+        private const val KEY_PLAYBACK_MODE = "playback_mode"
         private const val KEY_LOW_LATENCY = "debug_low_latency"
         private const val KEY_MEDIA_STREAM = "media_stream"
         private const val KEY_NAVIGATION_STREAM = "navigation_stream"

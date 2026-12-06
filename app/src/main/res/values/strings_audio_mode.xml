@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_audio_playback_mode">音频播放模式</string>
+    <string name="settings_audio_playback_classic">原有模式</string>
+    <string name="settings_audio_playback_stable">稳定优化（试验）</string>
+    <string name="settings_audio_playback_hint">稳定优化增加少量缓冲，减慢削峰，并对起播和丢块后的声音做短过渡，尝试减轻爆音；可能增加延迟，效果需实测，可切回原有模式。建议声音延后先设为 0；下次连接生效。</string>
+</resources>

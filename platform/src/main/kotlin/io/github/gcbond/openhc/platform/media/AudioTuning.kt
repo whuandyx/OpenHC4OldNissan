@@ -36,12 +36,16 @@ class AudioTuning(
     val mediaStream: Int = AudioStreamChoice.AUTO,
     /** 导航播报那一路放到哪个声道（[AudioStreamChoice]）。 */
     val navigationStream: Int = AudioStreamChoice.AUTO,
+    /** PCM 起播和丢块边界的过渡时长；0 保持原样。 */
+    val transitionMillis: Int = 0,
+    val playbackMode: AudioPlaybackMode = AudioPlaybackMode.CLASSIC,
 ) {
     init {
         require(startMillis > 0 && startMillis <= targetMillis && targetMillis <= maxMillis) { "要求 0 < 起播 ≤ 削峰目标 ≤ 上限" }
         require(trimHoldMillis >= 0 && trimSpacingMillis >= 0 && startWindowMillis >= 0) { "削峰的时间不能为负" }
         require(trimStepMillis > 0) { "每次削峰的时长必须为正" }
         require(trackMillis > 0) { "音轨缓冲必须为正" }
+        require(transitionMillis in 0..20)
         require(extraDelayMillis in 0..MAX_EXTRA_DELAY_MILLIS) { "声音延后超出范围: $extraDelayMillis" }
         require(cushionMillis in 0..MAX_EXTRA_DELAY_MILLIS) { "无线垫底超出范围: $cushionMillis" }
         require(AudioStreamChoice.normalize(mediaStream) == mediaStream) { "音乐声道超出范围: $mediaStream" }
@@ -69,7 +73,7 @@ class AudioTuning(
      */
     fun withCushion(millis: Int): AudioTuning = AudioTuning(
         startMillis, targetMillis, maxMillis, trimHoldMillis, trimSpacingMillis, trimStepMillis, startWindowMillis,
-        trackMillis, extraDelayMillis, millis, lowLatency, mediaStream, navigationStream,
+        trackMillis, extraDelayMillis, millis, lowLatency, mediaStream, navigationStream, transitionMillis, playbackMode,
     )
 
     fun trimStepFrames(sampleRate: Int): Int = framesFor(sampleRate, trimStepMillis)
@@ -78,7 +82,7 @@ class AudioTuning(
     fun trackBytes(sampleRate: Int, frameBytes: Int, minimumBytes: Int): Int =
         maxOf(minimumBytes, framesFor(sampleRate, trackMillis) * frameBytes)
 
-    override fun toString() = "起播 ${startMillis + added}ms、削峰目标 ${targetMillis + added}ms、" +
+    override fun toString() = "播放模式 ${playbackMode.key}、过渡 ${transitionMillis}ms、起播 ${startMillis + added}ms、削峰目标 ${targetMillis + added}ms、" +
         "上限 ${maxMillis + added}ms、音轨约 ${trackMillis}ms、声音延后 +${extraDelayMillis}ms、" +
         (if (cushionMillis > 0) "无线垫底 +${cushionMillis}ms、" else "") +
         "低延迟输出${if (lowLatency) "开" else "关"}、音乐声道 ${AudioStreamChoice.label(mediaStream)}、" +

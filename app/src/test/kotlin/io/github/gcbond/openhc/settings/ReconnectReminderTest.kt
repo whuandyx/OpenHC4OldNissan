@@ -10,6 +10,13 @@ import org.junit.Test
 class ReconnectReminderTest {
 
     @Test
+    fun audioModeChangeRequiresReconnect() {
+        val before = snapshot(PendingSetting.AUDIO_PLAYBACK_MODE to "classic")
+        val after = snapshot(PendingSetting.AUDIO_PLAYBACK_MODE to "stable")
+        assertEquals(listOf(PendingSetting.AUDIO_PLAYBACK_MODE), ReconnectReminder.changed(before, after, true, false))
+    }
+
+    @Test
     fun resolutionChangeRequiresReconnectForActiveWiredSession() {
         val before = snapshot(PendingSetting.RESOLUTION to "100")
         val after = snapshot(PendingSetting.RESOLUTION to "75")

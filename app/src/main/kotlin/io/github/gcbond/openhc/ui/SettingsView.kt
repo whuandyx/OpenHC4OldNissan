@@ -1097,6 +1097,20 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
+        val playbackModes = io.github.gcbond.openhc.platform.media.AudioPlaybackMode.entries
+        rows += choiceRow(
+            title = context.getString(R.string.settings_audio_playback_mode),
+            options = playbackModes.map {
+                context.getString(if (it == io.github.gcbond.openhc.platform.media.AudioPlaybackMode.STABLE)
+                    R.string.settings_audio_playback_stable else R.string.settings_audio_playback_classic)
+            },
+            selected = playbackModes.indexOf(prefs.playbackMode).coerceAtLeast(0),
+            description = context.getString(R.string.settings_audio_playback_hint),
+        ) { index ->
+            prefs.playbackMode = playbackModes[index]
+            rebuild()
+        }
+
         // 声音延后。
         val delays = AudioPreferences.DELAY_CHOICES
         rows += choiceRow(

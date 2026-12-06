@@ -286,6 +286,7 @@ class MainActivity : Activity() {
                 PendingSetting.BLUETOOTH_ADDRESS -> settings.manualBluetoothAddress.orEmpty()
                 PendingSetting.AUDIO_ENABLED -> audio.enabled.toString()
                 PendingSetting.AUDIO_DELAY -> audio.delayMillis.toString()
+                PendingSetting.AUDIO_PLAYBACK_MODE -> audio.playbackMode.key
                 PendingSetting.NAVIGATION_STREAM -> audio.navigationStream.toString()
                 PendingSetting.MEDIA_STREAM -> audio.mediaStream.toString()
                 PendingSetting.WIRELESS_MODE -> wirelessPrefs.carHotspot.toString()
@@ -307,6 +308,7 @@ class MainActivity : Activity() {
         PendingSetting.BLUETOOTH_ADDRESS -> R.string.settings_bt
         PendingSetting.AUDIO_ENABLED -> R.string.settings_audio_enabled
         PendingSetting.AUDIO_DELAY -> R.string.settings_audio_delay
+        PendingSetting.AUDIO_PLAYBACK_MODE -> R.string.settings_audio_playback_mode
         PendingSetting.NAVIGATION_STREAM -> R.string.settings_audio_navigation_stream
         PendingSetting.MEDIA_STREAM -> R.string.settings_audio_media_stream
         // android4 分支没有 main 的三种无线方式，只有「车机自带热点」一个开关，名字用它的。

@@ -120,7 +120,7 @@ android {
             isDebuggable = false
             isJniDebuggable = false
             buildConfigField("boolean", "ROOT_USB_FALLBACK", "true")
-            versionNameSuffix = "-nissan-stable2"
+            versionNameSuffix = "-nissan-stable3"
             // 沿用当前已安装包的签名以覆盖升级，保留应用数据和配对；不代表启用调试。
             signingConfig = signingConfigs.getByName("debug")
         }

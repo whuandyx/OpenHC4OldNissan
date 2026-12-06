@@ -30,7 +30,7 @@ class AudioJitterQueue(
     val startWindowMillis: Long = 0,
     private val clockNanos: () -> Long = System::nanoTime,
 ) {
-    class Chunk(val data: ByteArray, val frames: Int)
+    class Chunk(val data: ByteArray, val frames: Int, val discontinuity: Boolean = false)
 
     private val lock = ReentrantLock()
     private val ready = lock.newCondition()
@@ -43,6 +43,7 @@ class AudioJitterQueue(
     private var trimmed = 0L
     private var trims = 0
     private var startTrimmed = 0L
+    private var discontinuityPending = false
 
     /** 最近一次起播（开始往外放）的时刻；起播窗口过了置 null。 */
     private var releasedAt: Long? = null
@@ -105,6 +106,7 @@ class AudioJitterQueue(
                 droppedNow += old.frames
             }
             dropped += droppedNow
+            if (droppedNow > 0) discontinuityPending = true
         }
         if (!releasing && buffered >= startFrames) {
             releasing = true
@@ -126,8 +128,10 @@ class AudioJitterQueue(
                     trimStartBurst()
                     val chunk = chunks.removeFirst()
                     buffered -= chunk.frames
+                    val next = if (discontinuityPending) Chunk(chunk.data, chunk.frames, discontinuity = true) else chunk
+                    discontinuityPending = false
                     trimIfStuckHigh()
-                    return chunk
+                    return next
                 }
                 if (waitNanos <= 0) return null
                 waitNanos = ready.awaitNanos(waitNanos)
@@ -157,6 +161,7 @@ class AudioJitterQueue(
             val oldest = chunks.removeFirst()
             buffered -= oldest.frames
             startTrimmed += oldest.frames
+            discontinuityPending = true
         }
     }
 
@@ -182,6 +187,7 @@ class AudioJitterQueue(
             trimmed += oldest.frames
             trims++
             droppedNow += oldest.frames
+            discontinuityPending = true
         }
         lastTrim = now
     }
