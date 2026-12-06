@@ -202,13 +202,18 @@ class ConnectionController(context: Context) {
             // 取消的是一项由旧连接请求持有的等待；不留 connectionWanted=true，避免下一次手动
             // start 被 StartPolicy 当成「已经在连接」而忽略，也不让前台服务无意义地保活。
             connectionWanted = false
+            stoppedWhilePlugged = phonePresent()
             releaseForeground()
         }
-        val status = when {
-            !enabled -> RecoveryStatus.IDLE
-            recoveryRetriesUsed > maxRetries -> RecoveryStatus.EXHAUSTED
-            current.status == RecoveryStatus.WAITING && !mustCancel -> current.status
-            else -> RecoveryStatus.IDLE
+        val status = WiredRecoveryPolicy.refreshedStatus(
+            current = current.status,
+            retriesUsed = recoveryRetriesUsed,
+            maxRetries = maxRetries,
+            enabled = enabled,
+        )
+        if (!enabled && attempt == null && current.status != RecoveryStatus.IDLE) {
+            // 关闭开关后回前台/重复枚举仍不能把刚取消的连接请求悄悄重开。
+            stoppedWhilePlugged = phonePresent()
         }
         publishRecovery(
             status,
@@ -230,7 +235,8 @@ class ConnectionController(context: Context) {
      * 重新枚举闸门关着，不算。结果在主线程回调。
      */
     fun checkPlug(result: (Boolean) -> Unit) = post {
-        val real = attempt == null && !connectionWanted && gateOpen()
+        val real = attempt == null && !connectionWanted &&
+            mutableRecoveryState.value.status != RecoveryStatus.EXHAUSTED && gateOpen()
         mainHandler.post { result(real) }
     }
 
@@ -375,6 +381,10 @@ class ConnectionController(context: Context) {
     // ---------------------------------------------------------------- 开始
 
     private fun onStartRequest(trigger: StartTrigger) {
+        if (WiredRecoveryPolicy.blocksAutomaticTrigger(mutableRecoveryState.value.status, trigger)) {
+            DiagLog.i(TAG, "恢复次数已耗尽，忽略自动开始请求（$trigger）；请手动点击开始")
+            return
+        }
         val decision = StartPolicy.decide(trigger, connectionWanted || attempt != null, gateOpen())
         DiagLog.i(TAG, "开始请求（$trigger）：$decision")
         when (decision) {
@@ -605,6 +615,10 @@ class ConnectionController(context: Context) {
         val causes = EndCauseTracker()
         var wired: WiredSession? = null
         var wiredEnded = false
+        /** 有线会话在超时回调中被放弃标记；此时不能把旧资源当成已完全收尾来自动恢复。 */
+        var cleanupTimedOut = false
+        /** 执行器 close() 强行关闭后仍未确认退出，或有线收尾超时；本 attempt 禁止自动恢复。 */
+        var cleanupAbandoned = false
         var replugRequired = false
         var touchNegotiated = false
         var keyNegotiated = false
@@ -873,12 +887,23 @@ class ConnectionController(context: Context) {
     private fun teardown(current: Attempt) {
         if (current.tearingDown) return
         current.tearingDown = true
+        // 投屏稳定计时只代表仍在投屏；收尾一开始就取消，不能在资源关闭期间把预算清零。
+        if (attempt === current) cancelStableProjectionReset()
         current.inputReady = false
         MediaKeys.gone(current.keys)
         // 1. 协议层：链路还在时 TEARDOWN 才发得出去；会话已经结束时立即返回，否则最多阻塞几秒。
         // 用户态协议栈模式下真正在跑协议的是 usbRunner，要关它；runner 从未启动，close 会立即返回。
         current.usbRunner?.close()
         current.runner.close()
+        val executorStillRunning = if (current.userStackMode) {
+            current.usbRunner?.isTerminated == false
+        } else {
+            !current.runner.isTerminated
+        }
+        if (executorStillRunning) {
+            current.cleanupAbandoned = true
+            DiagLog.w(TAG, "第 ${current.id} 次连接的执行器强行关闭后仍未退出；本次禁止自动恢复，等待旧资源结束")
+        }
         // 声音：执行器已经停了，不会再有音频回调。
         current.audio.close()
         current.mic.close()
@@ -896,7 +921,13 @@ class ConnectionController(context: Context) {
             handler.postDelayed({ if (!current.wiredEnded) wired.stop() }, LINK_DRAIN_MS)
             handler.postDelayed({
                 if (!current.finished && !current.wiredEnded) {
-                    DiagLog.w(TAG, "有线会话 ${WIRED_STOP_TIMEOUT_MS / 1000} 秒内没有结束，不再等（下次开始可能报「已有有线会话」）")
+                    current.cleanupTimedOut = true
+                    current.cleanupAbandoned = true
+                    DiagLog.w(
+                        TAG,
+                        "有线会话 ${WIRED_STOP_TIMEOUT_MS / 1000} 秒内没有结束，标记旧资源未收尾；" +
+                            "本次禁止自动恢复，需人工处理（下次开始可能报「已有有线会话」）",
+                    )
                     current.wiredEnded = true
                     maybeFinish(current)
                 }
@@ -942,6 +973,7 @@ class ConnectionController(context: Context) {
                     enabled = recoveryPreferences.enabled,
                     maxRetries = recoveryPreferences.maxRetries,
                 ),
+                cleanupComplete = !current.cleanupTimedOut && !current.cleanupAbandoned,
             )
         } else {
             null
@@ -952,6 +984,7 @@ class ConnectionController(context: Context) {
         DiagLog.i(
             TAG,
             "第 ${current.id} 次连接已收尾：${WiredRecoveryPolicy.reasonTag(cause)}；" + when {
+                current.cleanupAbandoned || current.cleanupTimedOut -> "旧资源未完全收尾，禁止自动恢复，需人工处理"
                 authNotTrusted -> "免码回连的信任记录缺失或证明失败，停止自动重试；请在手机上删除这台车机再重新配对"
                 !current.replugRequired -> "没有发过 carInfo"
                 replugPending -> "这次插入已经用过，要拔线等 5 秒再插"

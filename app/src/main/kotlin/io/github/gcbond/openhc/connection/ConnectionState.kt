@@ -239,7 +239,7 @@ data class RecoveryUiState(
     val description: String
         get() = when (status) {
             RecoveryStatus.IDLE -> ""
-            RecoveryStatus.WAITING -> "等待自动恢复（第 ${retriesUsed + 1}/$maxRetries 次）"
+            RecoveryStatus.WAITING -> "等待自动恢复（第 $retriesUsed/$maxRetries 次）"
             RecoveryStatus.RETRYING -> "正在自动恢复（第 $retriesUsed/$maxRetries 次）"
             RecoveryStatus.EXHAUSTED -> "自动恢复次数已用尽（$retriesUsed/$maxRetries）"
         }

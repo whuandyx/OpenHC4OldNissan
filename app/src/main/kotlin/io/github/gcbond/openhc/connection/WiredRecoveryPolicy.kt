@@ -36,6 +36,27 @@ data class WiredRecoveryPlan(val retryNumber: Int, val delayMillis: Long)
 object WiredRecoveryPolicy {
 
     /**
+     * 设置刷新后的状态转换。WAITING 已经预留的最后一次重试在 `used == maxRetries` 时仍保留；
+     * EXHAUSTED 是本轮的终态，调高设置上限也不应由后台/USB 事件偷偷复活，只能由手动 start 清零。
+     */
+    fun refreshedStatus(
+        current: RecoveryStatus,
+        retriesUsed: Int,
+        maxRetries: Int,
+        enabled: Boolean,
+    ): RecoveryStatus = when {
+        !enabled -> RecoveryStatus.IDLE
+        current == RecoveryStatus.EXHAUSTED -> RecoveryStatus.EXHAUSTED
+        retriesUsed > maxRetries -> RecoveryStatus.EXHAUSTED
+        current == RecoveryStatus.WAITING -> RecoveryStatus.WAITING
+        else -> RecoveryStatus.IDLE
+    }
+
+    /** 已耗尽时只允许明确按钮（或显式 retryNow，不走此入口）重置；USB/前台事件必须忽略。 */
+    fun blocksAutomaticTrigger(status: RecoveryStatus, trigger: StartTrigger): Boolean =
+        status == RecoveryStatus.EXHAUSTED && trigger != StartTrigger.BUTTON
+
+    /**
      * 返回下一次恢复计划；没有计划时返回 null。
      *
      * @param retriesUsed 当前用户连接请求已经消耗的恢复次数，不含本次。
@@ -49,8 +70,9 @@ object WiredRecoveryPolicy {
         gateOpen: Boolean,
         connectionWanted: Boolean,
         config: WiredRecoveryConfig,
+        cleanupComplete: Boolean = true,
     ): WiredRecoveryPlan? {
-        if (!config.enabled || !connectionWanted || !phonePresent || !gateOpen || replugRequired) return null
+        if (!cleanupComplete || !config.enabled || !connectionWanted || !phonePresent || !gateOpen || replugRequired) return null
         if (retriesUsed < 0 || retriesUsed >= config.boundedMaxRetries) return null
         if (!isTransient(cause)) return null
 
@@ -106,7 +128,6 @@ object WiredRecoveryPolicy {
         WiredEndReason.CAR_INFO_FAILED,
         WiredEndReason.USB_NETWORK_UNUSABLE,
         WiredEndReason.LINK_LOST,
-        WiredEndReason.VPN_REVOKED,
         WiredEndReason.TUNNEL_CLOSED,
         WiredEndReason.ERROR,
     )

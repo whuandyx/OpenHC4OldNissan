@@ -35,6 +35,7 @@ class WiredRecoveryPolicyTest {
         val cause = EndCause.Wired(WiredEndReason.LINK_LOST, "detail")
         assertNull(WiredRecoveryPolicy.next(cause, 0, replugRequired = true, phonePresent = true, gateOpen = true, connectionWanted = true, config = enabled))
         assertNull(WiredRecoveryPolicy.next(cause, 0, replugRequired = false, phonePresent = true, gateOpen = false, connectionWanted = true, config = enabled))
+        assertNull(WiredRecoveryPolicy.next(cause, 0, replugRequired = false, phonePresent = true, gateOpen = true, connectionWanted = true, config = enabled, cleanupComplete = false))
     }
 
     @Test
@@ -55,6 +56,7 @@ class WiredRecoveryPolicyTest {
             EndCause.Wired(WiredEndReason.VPN_CONSENT_REQUIRED, null),
             EndCause.Wired(WiredEndReason.PHONE_DID_NOT_SWITCH, null),
             EndCause.Wired(WiredEndReason.PHONE_UNPLUGGED, null),
+            EndCause.Wired(WiredEndReason.VPN_REVOKED, null),
         )
         causes.forEach { assertFalse(WiredRecoveryPolicy.isTransient(it), it.toString()) }
         causes.forEach {
@@ -72,5 +74,28 @@ class WiredRecoveryPolicyTest {
         assertNull(WiredRecoveryPolicy.next(
             EndCause.Session(EndReason.ControlHandshakeTimeout), 0, true, true, true, true, enabled,
         ))
+    }
+
+    @Test
+    fun refreshKeepsTheReservedLastRetryButDoesNotReviveExhaustedBudget() {
+        assertEquals(
+            RecoveryStatus.WAITING,
+            WiredRecoveryPolicy.refreshedStatus(RecoveryStatus.WAITING, retriesUsed = 1, maxRetries = 1, enabled = true),
+        )
+        assertEquals(
+            RecoveryStatus.EXHAUSTED,
+            WiredRecoveryPolicy.refreshedStatus(RecoveryStatus.EXHAUSTED, retriesUsed = 1, maxRetries = 1, enabled = true),
+        )
+        assertEquals(
+            RecoveryStatus.EXHAUSTED,
+            WiredRecoveryPolicy.refreshedStatus(RecoveryStatus.WAITING, retriesUsed = 2, maxRetries = 1, enabled = true),
+        )
+    }
+
+    @Test
+    fun exhaustedBudgetBlocksAutomaticUsbStartButAllowsManualButton() {
+        assertTrue(WiredRecoveryPolicy.blocksAutomaticTrigger(RecoveryStatus.EXHAUSTED, StartTrigger.USB_ATTACH))
+        assertFalse(WiredRecoveryPolicy.blocksAutomaticTrigger(RecoveryStatus.EXHAUSTED, StartTrigger.BUTTON))
+        assertFalse(WiredRecoveryPolicy.blocksAutomaticTrigger(RecoveryStatus.IDLE, StartTrigger.USB_ATTACH))
     }
 }
