@@ -28,19 +28,37 @@ interface NtbPort {
 
 /** 出向 USB 传输失败的种类。 */
 enum class NtbSendFailure {
-    /** 没有证据表明端点消费了这一块，可以在有界策略内重试。 */
+    /** bulkTransfer 明确返回 0，确认这一调用没有交给端点字节，可以在有界策略内重试。 */
     RETRYABLE,
+    /** USB 报错或抛异常，但没有返回已消费的字节数；整块重发可能重复发送前缀。 */
+    UNKNOWN,
     /** 端点消费了前缀但未完成整块，重发整块会损坏 NTB。 */
     PARTIAL,
 }
 
 /**
+ * 把 Android bulk-OUT 的返回值归类为是否可以安全重试。
+ *
+ * Android 只把一个整数交给调用方：负值没有携带 USB 已消费的前缀长度，异常更没有传输
+ * 状态。因此只有明确返回 0 才按“没有发出字节”处理；负值/异常和不可能的超长返回都不能
+ * 整块重发。返回 null 表示完整发送成功。
+ */
+internal fun classifyNtbSendResult(result: Int?, length: Int): NtbSendFailure? = when {
+    result == null -> NtbSendFailure.UNKNOWN
+    result == length -> null
+    result == 0 -> NtbSendFailure.RETRYABLE
+    result in 1 until length -> NtbSendFailure.PARTIAL
+    else -> NtbSendFailure.UNKNOWN
+}
+
+/**
  * 能说清「上一次读为什么失败」的 [NtbPort]（可选）。
  *
- * `bulkTransfer` 失败只回 -1，超时和设备没了长得一样；实现方在这里留一句人话，数据面把它写进诊断日志。
+ * `bulkTransfer` 出错时只给负值或异常，超时和设备没了长得一样；实现方在这里留一句人话，
+ * 数据面把它写进诊断日志。
  */
 interface NtbPortError {
-    /** 上一次读失败的原因；没有失败时为 null。 */
+    /** 上一次读或发失败的原因；没有失败时为 null。 */
     val lastError: String?
 
     /** 上一次发失败的种类；成功或尚未发送时为 null。 */
@@ -114,6 +132,9 @@ class NcmDataPath(
 
         /** USB 接口被别的进程抢走后重新抢回来了（车机上常是系统级投屏应用在抢）。 */
         USB_INTERFACE_RECLAIMED,
+
+        /** 第一次 USB 写失败；短写与状态未知都必须停止，detail 保留底层分类。 */
+        FIRST_USB_WRITE_ERROR,
     }
 
     interface Listener {
@@ -416,10 +437,18 @@ class NcmDataPath(
         }
         if (!sent) {
             usbSendFailures.incrementAndGet()
-            if ((port as? NtbPortError)?.lastSendFailure == NtbSendFailure.PARTIAL) {
-                // bulk-OUT 已经消费了 NTB 的一部分，不能重发整块；继续收发会把后续
-                // 字节接在损坏的 NTB 后面，所以把这条链路交给上层的有界恢复策略。
-                linkDown(LinkDown.USB_LINK_LOST)
+            val sendFailure = (port as? NtbPortError)?.lastSendFailure
+            when (sendFailure) {
+                NtbSendFailure.PARTIAL, NtbSendFailure.UNKNOWN -> {
+                    // bulk-OUT 已经消费了前缀，或返回值没有告诉我们是否消费；继续收发
+                    // 会有重复/损坏 NTB 的风险，所以把链路交给上层有界恢复策略。
+                    milestone(
+                        Milestone.FIRST_USB_WRITE_ERROR,
+                        (port as? NtbPortError)?.lastError ?: sendFailure.name,
+                    )
+                    linkDown(LinkDown.USB_LINK_LOST)
+                }
+                else -> Unit
             }
         }
         return sent

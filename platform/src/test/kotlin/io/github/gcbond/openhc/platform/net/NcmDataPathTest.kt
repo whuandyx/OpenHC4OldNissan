@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 class NcmDataPathTest {
 
     /** 假的 USB 端：收到的块从队列里取，发出的块记下来。 */
-    private class FakePort(override val maxOutBlockLength: Int = 3568) : NtbPort {
+    private class FakePort(override val maxOutBlockLength: Int = 3568) : NtbPort, NtbPortError {
         override val receiveSize = 16384
         override val outLayout = NtbOutLayout.DEFAULT
         override val zlpPacketSize = 512
@@ -31,6 +31,18 @@ class NcmDataPathTest {
         @Volatile
         var receiving = 0
 
+        @Volatile
+        var failSendWith: NtbSendFailure? = null
+
+        @Volatile
+        var sendCalls = 0
+
+        @Volatile
+        override var lastError: String? = null
+
+        @Volatile
+        override var lastSendFailure: NtbSendFailure? = null
+
         override fun receive(buffer: ByteArray, timeoutMs: Int): Int {
             receiving++
             if (broken) return -1
@@ -40,6 +52,12 @@ class NcmDataPathTest {
         }
 
         override fun send(buffer: ByteArray, length: Int, timeoutMs: Int): Boolean {
+            sendCalls++
+            failSendWith?.let {
+                lastSendFailure = it
+                return false
+            }
+            lastSendFailure = null
             sent.add(buffer.copyOf(length))
             return true
         }
@@ -199,6 +217,26 @@ class NcmDataPathTest {
         tunnel.toRead.add(TestFrames.udp(CAR_IP, PHONE_IP, 1, 2, ByteArray(200)))
         waitUntil { path.stats().droppedToPhone == 1L }
         assertTrue(smallPort.sent.isEmpty())
+    }
+
+    @Test
+    fun bulkOutResultOnlyZeroIsRetryableWhenStatusIsNotFull() {
+        assertNull(classifyNtbSendResult(100, 100), "完整块发送成功")
+        assertEquals(NtbSendFailure.RETRYABLE, classifyNtbSendResult(0, 100))
+        assertEquals(NtbSendFailure.PARTIAL, classifyNtbSendResult(1, 100))
+        assertEquals(NtbSendFailure.UNKNOWN, classifyNtbSendResult(-1, 100))
+        assertEquals(NtbSendFailure.UNKNOWN, classifyNtbSendResult(null, 100))
+        assertEquals(NtbSendFailure.UNKNOWN, classifyNtbSendResult(101, 100))
+    }
+
+    @Test
+    fun unknownBulkOutFailureStopsWithoutSubmittingAnotherBlock() {
+        val unknownPort = FakePort().apply { failSendWith = NtbSendFailure.UNKNOWN }
+        path = NcmDataPath(unknownPort, tunnel, EthernetEndpoint(CAR_IP), events, timing)
+        path.start()
+        unknownPort.incoming.add(ntbOf(TestFrames.arpRequest(PHONE_MAC, PHONE_IP, CAR_IP)))
+        assertEquals(NcmDataPath.LinkDown.USB_LINK_LOST, events.linkDown.next())
+        assertEquals(1, unknownPort.sendCalls, "状态未知时不能重发整块 NTB")
     }
 
     @Test

@@ -11,6 +11,7 @@ import io.github.gcbond.openhc.platform.net.NtbOutLayout
 import io.github.gcbond.openhc.platform.net.NtbPort
 import io.github.gcbond.openhc.platform.net.NtbPortError
 import io.github.gcbond.openhc.platform.net.NtbSendFailure
+import io.github.gcbond.openhc.platform.net.classifyNtbSendResult
 import java.io.Closeable
 import java.io.IOException
 
@@ -41,9 +42,9 @@ internal class NcmUsbLink private constructor(
     private var closed = false
 
     /**
-     * 最近一次 [receive] 的原始返回值和耗时，排查用。
+     * 最近一次 [receive]/[send] 的原始返回值和耗时，排查用。
      *
-     * `bulkTransfer` 的失败只有 -1，看不出是「超时」还是「真出错」（设备拔了、接口被内核驱动抢回去）。
+     * `bulkTransfer` 的失败没有已消费前缀信息，看不出是「超时」还是「真出错」（设备拔了、接口被内核驱动抢回去）。
      * 耗时能区分（见 [receive]），但查日志时还得知道到底是不是异常抛出来的，所以留一份现场。
      */
     @Volatile
@@ -81,28 +82,23 @@ internal class NcmUsbLink private constructor(
         val result = try {
             connection.bulkTransfer(bulkOut, buffer, length, timeoutMs)
         } catch (e: RuntimeException) {
-            lastSendFailure = NtbSendFailure.RETRYABLE
-            lastError = "bulkTransfer OUT 抛异常：${e.javaClass.simpleName}: ${e.message}"
+            lastSendFailure = classifyNtbSendResult(null, length)
+            lastError = "bulkTransfer OUT 抛异常（状态未知，不重试）：${e.javaClass.simpleName}: ${e.message}"
             return false
         }
-        return when {
-            result == length -> {
-                lastSendFailure = null
-                lastError = null
-                true
+        val failure = classifyNtbSendResult(result, length)
+        return if (failure == null) {
+            lastSendFailure = null
+            lastError = null
+            true
+        } else {
+            lastSendFailure = failure
+            lastError = when (failure) {
+                NtbSendFailure.RETRYABLE -> "bulkTransfer OUT 返回 0（未发送，可暂时重试）"
+                NtbSendFailure.PARTIAL -> "bulkTransfer OUT 短写：$result/$length（不重试）"
+                NtbSendFailure.UNKNOWN -> "bulkTransfer OUT 返回 $result（状态未知，不重试）"
             }
-            result > 0 -> {
-                // 只有前缀已经交给 USB 时才禁止重试整块 NTB；0 和 -1 没有证据表明
-                // 设备消费了数据，交给上层的有限重试/回收策略处理。
-                lastSendFailure = NtbSendFailure.PARTIAL
-                lastError = "bulkTransfer OUT 短写：$result/$length 字节"
-                false
-            }
-            else -> {
-                lastSendFailure = NtbSendFailure.RETRYABLE
-                lastError = "bulkTransfer OUT 返回 $result（可暂时重试）"
-                false
-            }
+            false
         }
     }
 

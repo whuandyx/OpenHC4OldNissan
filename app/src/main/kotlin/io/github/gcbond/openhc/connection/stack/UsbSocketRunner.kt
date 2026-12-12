@@ -227,6 +227,7 @@ class UsbSocketRunner(
     private val failedSends = AtomicLong()
     private val sendStallReported = AtomicBoolean(false)
     private val partialSendReported = AtomicBoolean(false)
+    private val unknownSendReported = AtomicBoolean(false)
     private val rejectedBlocks = AtomicLong()
     private val outboundOverflowReported = AtomicBoolean(false)
     private val noPhoneDeferredReported = AtomicBoolean(false)
@@ -983,9 +984,9 @@ class UsbSocketRunner(
      * 单独一条线程的意义见 [sendEthernetFrame]：`bulkTransfer` 是同步的，不能占着协议线程。
      */
     private fun sendLoop() {
-        val startedAt = System.currentTimeMillis()
+        val startedAtNanos = System.nanoTime()
         var consecutiveFailures = 0
-        var firstFailureAt = 0L
+        var firstFailureAtNanos = 0L
         var handledReclaimGeneration = 0L
         while (running.get()) {
             val block = try {
@@ -1004,28 +1005,46 @@ class UsbSocketRunner(
                 if (sent) {
                     // 只有整块成功发出后才清连续失败；累计失败保留作诊断。
                     consecutiveFailures = 0
-                    firstFailureAt = 0L
+                    firstFailureAtNanos = 0L
                     break
                 }
 
                 val sendFailure = (link as? NtbPortError)?.lastSendFailure
-                if (sendFailure == NtbSendFailure.PARTIAL) {
-                    // 端点已经消费了前缀，不能重发整块 NTB。让既有连接收尾/有界恢复
-                    // 接管，不自动切换 USB 模式，也不把损坏块留在重试环里。
-                    if (partialSendReported.compareAndSet(false, true)) {
-                        options.log("incident:transport_usb_partial_write")
+                when (sendFailure) {
+                    NtbSendFailure.PARTIAL -> {
+                        // 端点已经消费了前缀，不能重发整块 NTB。让既有连接收尾/有界恢复
+                        // 接管，不自动切换 USB 模式，也不把损坏块留在重试环里。
+                        if (partialSendReported.compareAndSet(false, true)) {
+                            options.log("incident:transport_usb_partial_write")
+                        }
+                        markUsbLinkLost("USB OUT 短写（${block.size} 字节），放弃整块重试")
+                        break
                     }
-                    markUsbLinkLost("USB OUT 短写（${block.size} 字节），放弃整块重试")
-                    break
+                    NtbSendFailure.UNKNOWN -> {
+                        // 负值/异常没有告诉我们 USB 是否已消费前缀；整块重发同样可能重复
+                        // 发送数据，所以不能把它当作暂时 NAK 继续试。
+                        if (unknownSendReported.compareAndSet(false, true)) {
+                            options.log("incident:transport_usb_unknown_write")
+                        }
+                        markUsbLinkLost("USB OUT 传输状态未知（${block.size} 字节），放弃整块重试")
+                        break
+                    }
+                    else -> Unit
                 }
 
                 // 保留当前队首并重试；后续块不能越过它，避免 TCP/控制包乱序或静默丢失。
                 val failures = failedSends.incrementAndGet()
-                val nowMs = System.currentTimeMillis()
-                if (consecutiveFailures == 0) firstFailureAt = nowMs
+                val nowNanos = System.nanoTime()
+                if (consecutiveFailures == 0) firstFailureAtNanos = nowNanos
                 consecutiveFailures++
-                val lastedLongEnough = nowMs - firstFailureAt >= options.minSendErrorDurationMillis
-                val inStartupGrace = nowMs - startedAt < options.startupGraceMillis
+                val failureDurationMs = TimeUnit.NANOSECONDS.toMillis(
+                    (nowNanos - firstFailureAtNanos).coerceAtLeast(0L),
+                )
+                val sinceStartMs = TimeUnit.NANOSECONDS.toMillis(
+                    (nowNanos - startedAtNanos).coerceAtLeast(0L),
+                )
+                val lastedLongEnough = failureDurationMs >= options.minSendErrorDurationMillis
+                val inStartupGrace = sinceStartMs < options.startupGraceMillis
                 if (!inStartupGrace && lastedLongEnough &&
                     consecutiveFailures >= options.maxConsecutiveUsbSendErrors.coerceAtLeast(1)
                 ) {
@@ -1034,14 +1053,14 @@ class UsbSocketRunner(
                         handledReclaimGeneration = reclaimGeneration
                         options.log("USB 接口已重新初始化，发送继续")
                         consecutiveFailures = 0
-                        firstFailureAt = 0L
+                        firstFailureAtNanos = 0L
                         continue
                     }
                     if (sendStallReported.compareAndSet(false, true)) {
                         options.log("incident:transport_send_stall")
                     }
                     markUsbLinkLost(
-                        "USB OUT 连续失败 $consecutiveFailures 次（持续 ${nowMs - firstFailureAt}ms），判定链路断开",
+                        "USB OUT 连续失败 $consecutiveFailures 次（持续 ${failureDurationMs}ms），判定链路断开",
                     )
                     break
                 }

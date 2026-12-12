@@ -381,6 +381,25 @@ class UsbVideoLifecycleTest {
         }
     }
 
+    @Test fun unknownUsbWriteEndsLinkWithoutRetryingWholeNtb() {
+        val logic = Logic { }
+        val peer = Peer()
+        val logs = Collections.synchronizedList(mutableListOf<String>())
+        val runner = start(logic, peer, logs = logs)
+        try {
+            val before = peer.sendAttempts.size
+            peer.configuredSendFailure = NtbSendFailure.UNKNOWN
+            runner.submit { listOf(SessionAction.Write(2, "unknown".toByteArray())) }
+            assertTrue(eventually(2000) { runner.linkLost }, "状态未知的短写不能整块重试")
+            assertNotNull(runner.failure, "状态未知的 OUT 失败必须让上层可观测")
+            assertEquals(before + 1, peer.sendAttempts.size, "状态未知时不得重发整块 NTB")
+            assertTrue(logs.any { it == "incident:transport_usb_unknown_write" })
+            assertTrue(runner.awaitTermination(2000))
+        } finally {
+            runner.close()
+        }
+    }
+
     @Test fun permanentUsbOutFailureUsesOneReclaimThenEndsAndWakesRunner() {
         val logic = Logic { }
         val peer = Peer()
