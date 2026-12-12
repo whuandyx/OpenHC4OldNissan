@@ -19,4 +19,9 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - name: 检查并构建日产非调试包
-        run: ./gradlew --console=plain check :app:assembleNissanRelease
+        run: >-
+          ./gradlew --console=plain
+          :core:common:test :core:nearby:test :core:auth:test
+          :core:dmsdp:test :core:hisight:test :core:session:test
+          :platform:testReleaseUnitTest :app:testNissanReleaseUnitTest
+          :app:lintNissanRelease :app:assembleNissanRelease

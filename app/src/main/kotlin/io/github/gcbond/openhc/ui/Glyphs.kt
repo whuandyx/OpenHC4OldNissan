@@ -1,5 +1,6 @@
 package io.github.gcbond.openhc.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -76,7 +77,7 @@ internal class IconView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         val data = pathData
         if (data.isEmpty()) return
-        val p = path ?: runCatching { PathParser.createPathFromPathData(data) }.getOrNull()?.also { path = it }
+        val p = path ?: runCatching { parsePath(data) }.getOrNull()?.also { path = it }
             ?: return
         val side = minOf(width, height).toFloat()
         if (side <= 0f) return
@@ -92,6 +93,10 @@ internal class IconView(context: Context) : View(context) {
     }
 
     private companion object {
+        // 使用随 APK 打包的 AndroidX 解析器，保留旧车机已使用的图标路径；仅在此处允许受限调用。
+        @SuppressLint("RestrictedApi")
+        fun parsePath(data: String): Path? = PathParser.createPathFromPathData(data)
+
         const val GLYPH_CANVAS = 24f
         const val GLYPH_STROKE = 2f
     }

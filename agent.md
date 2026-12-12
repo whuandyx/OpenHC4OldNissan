@@ -6,6 +6,8 @@
 
 当前源码为 audio12：1009 项测试及日产非调试构建通过；最近实车采集为 audio9，audio12 尚待安装和真实行驶验证。维护约定见 `AGENTS.md`。
 
+分支收敛时 CI 对齐日产发布变体：全部 core 测试、platform release 单元测试、app NissanRelease 单元测试、应用 lintNissanRelease 和 NissanRelease 构建。通用 `check` 的平台 Lint 仍有历史问题（蓝牙权限声明、热点反射异常及 Root USB/ZipFile 的低 API Closeable 转换），未在本次扩大修改；不要把日产 CI 通过说成通用平台 Lint 已清零。新增按键唤醒的 LocalSocket.use 已改为 owner 显式关闭；图标保留现有随 APK 打包的 AndroidX 解析器，受限 API 检查仅在该封装处说明并局部允许。
+
 ## 连接方案与后续优先级
 
 ### stable5：连接后退回系统主页与重启回连排查

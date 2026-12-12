@@ -116,7 +116,11 @@ internal class NissanSteeringBridge private constructor(
         // 不从调用线程关闭 LocalSocket。accept 没有超时，用独立自连接唤醒，由 owner 清理。
         val name = serverName
         if (socket == null && name != null) Thread({
-            try { LocalSocket().use { it.connect(LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT)) } }
+            try {
+                val wake = LocalSocket()
+                try { wake.connect(LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT)) }
+                finally { try { wake.close() } catch (_: IOException) { } }
+            }
             catch (_: IOException) { }
         }, "NissanKeyWake").apply { isDaemon = true; start() }
     }
