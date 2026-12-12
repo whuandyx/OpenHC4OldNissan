@@ -474,7 +474,7 @@ class NcmDataPath(
                 else -> Unit
             }
         }
-        return sent
+        return outcome.sent
     }
 
     private fun linkDown(reason: LinkDown) {
