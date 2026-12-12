@@ -12,6 +12,14 @@ Windows 本地可按改动范围运行：
 .\tools\build-nissan.ps1 -Scope app
 ```
 
+日常局部修改可只跑相关用例，不重复跑Lint/APK。例如视频并发/生命周期：
+
+```powershell
+.\tools\build-nissan.ps1 -Scope app -TestsOnly -TestFilter '*UsbVideoLifecycleTest','*BoundedVideoWorkerTest'
+```
+
+音频修改还需覆盖平台播放/PCM测试，不能只跑应用策略；可分别选择 `-Scope platform` 与 `-Scope app -TestsOnly`。`-TestFilter` 只允许 app/platform；`full` 会拒绝过滤或省略Lint/APK，避免把局部通过误作发布验收。
+
 完整发布前检查（核心测试、平台测试、日产应用测试、lint 和 APK）：
 
 ```powershell
