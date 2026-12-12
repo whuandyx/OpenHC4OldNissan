@@ -216,6 +216,16 @@ class NcmDataPath(
     private val usbReceiveErrors = AtomicLong()
     private val usbSendFailures = AtomicLong()
 
+    /** 某个 OUT 块的消费状态未知或只写了一部分后，禁止其他发送源再碰 USB 端点。 */
+    private val sendPoisoned = AtomicBoolean(false)
+
+    private data class SendOutcome(
+        val sent: Boolean,
+        val attempted: Boolean,
+        val failure: NtbSendFailure?,
+        val detail: String?,
+    )
+
     @Volatile
     private var receiver: Thread? = null
 
@@ -430,21 +440,34 @@ class NcmDataPath(
             droppedToPhone.incrementAndGet()
             return false
         }
-        // 序号与发送放在同一把锁里，保证序号按实际发送顺序递增。
-        val sent = synchronized(sendLock) {
-            Ntb16.frameInPlace(buffer, layout, frameLength, sequence.getAndIncrement(), port.zlpPacketSize)
-            port.send(buffer, block, timing.sendTimeoutMs)
+        if (sendPoisoned.get()) return false
+        // 序号、USB 调用以及本次调用的错误现场必须在同一把锁里完成。否则另一个发送源
+        // 成功写入后会清掉 lastSendFailure，第一条 UNKNOWN/PARTIAL 就可能漏掉断链闸门。
+        val outcome = synchronized(sendLock) {
+            if (sendPoisoned.get()) {
+                SendOutcome(sent = false, attempted = false, failure = null, detail = null)
+            } else {
+                Ntb16.frameInPlace(buffer, layout, frameLength, sequence.getAndIncrement(), port.zlpPacketSize)
+                val sent = port.send(buffer, block, timing.sendTimeoutMs)
+                val errorPort = port as? NtbPortError
+                val failure = if (sent) null else errorPort?.lastSendFailure
+                val detail = if (sent) null else errorPort?.lastError
+                if (failure == NtbSendFailure.PARTIAL || failure == NtbSendFailure.UNKNOWN) {
+                    sendPoisoned.set(true)
+                }
+                SendOutcome(sent = sent, attempted = true, failure = failure, detail = detail)
+            }
         }
-        if (!sent) {
+        if (!outcome.attempted) return false
+        if (!outcome.sent) {
             usbSendFailures.incrementAndGet()
-            val sendFailure = (port as? NtbPortError)?.lastSendFailure
-            when (sendFailure) {
+            when (outcome.failure) {
                 NtbSendFailure.PARTIAL, NtbSendFailure.UNKNOWN -> {
                     // bulk-OUT 已经消费了前缀，或返回值没有告诉我们是否消费；继续收发
                     // 会有重复/损坏 NTB 的风险，所以把链路交给上层有界恢复策略。
                     milestone(
                         Milestone.FIRST_USB_WRITE_ERROR,
-                        (port as? NtbPortError)?.lastError ?: sendFailure.name,
+                        outcome.detail ?: outcome.failure.name,
                     )
                     linkDown(LinkDown.USB_LINK_LOST)
                 }

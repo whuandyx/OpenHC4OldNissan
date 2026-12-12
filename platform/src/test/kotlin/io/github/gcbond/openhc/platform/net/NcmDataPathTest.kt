@@ -7,6 +7,8 @@ import org.junit.After
 import org.junit.Test
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -38,10 +40,29 @@ class NcmDataPathTest {
         var sendCalls = 0
 
         @Volatile
+        var failFirstSendWith: NtbSendFailure? = null
+
+        @Volatile
+        var blockFirstFailureRead = false
+        val firstFailureRead = CountDownLatch(1)
+        val allowFirstFailureRead = CountDownLatch(1)
+        private val failureReadClaimed = AtomicBoolean(false)
+
+        @Volatile
         override var lastError: String? = null
 
         @Volatile
-        override var lastSendFailure: NtbSendFailure? = null
+        private var sendFailure: NtbSendFailure? = null
+
+        override var lastSendFailure: NtbSendFailure?
+            get() {
+                if (blockFirstFailureRead && failureReadClaimed.compareAndSet(false, true)) {
+                    firstFailureRead.countDown()
+                    check(allowFirstFailureRead.await(2, TimeUnit.SECONDS))
+                }
+                return sendFailure
+            }
+            set(value) { sendFailure = value }
 
         override fun receive(buffer: ByteArray, timeoutMs: Int): Int {
             receiving++
@@ -53,8 +74,15 @@ class NcmDataPathTest {
 
         override fun send(buffer: ByteArray, length: Int, timeoutMs: Int): Boolean {
             sendCalls++
+            failFirstSendWith?.let {
+                failFirstSendWith = null
+                lastSendFailure = it
+                lastError = "fake $it"
+                return false
+            }
             failSendWith?.let {
                 lastSendFailure = it
+                lastError = "fake $it"
                 return false
             }
             lastSendFailure = null
@@ -67,6 +95,7 @@ class NcmDataPathTest {
     private class FakeTunnel : PacketTunnel {
         val toRead = LinkedBlockingQueue<ByteArray>()
         val written = LinkedBlockingQueue<ByteArray>()
+        val packetRead = CountDownLatch(1)
 
         @Volatile
         var woken = false
@@ -78,6 +107,7 @@ class NcmDataPathTest {
             while (!woken) {
                 if (closedByPeer) return -1
                 val packet = toRead.poll(10, TimeUnit.MILLISECONDS) ?: continue
+                packetRead.countDown()
                 System.arraycopy(packet, 0, buffer, offset, packet.size)
                 return packet.size
             }
@@ -237,6 +267,41 @@ class NcmDataPathTest {
         unknownPort.incoming.add(ntbOf(TestFrames.arpRequest(PHONE_MAC, PHONE_IP, CAR_IP)))
         assertEquals(NcmDataPath.LinkDown.USB_LINK_LOST, events.linkDown.next())
         assertEquals(1, unknownPort.sendCalls, "状态未知时不能重发整块 NTB")
+    }
+
+    @Test
+    fun unknownWritePoisonWinsAgainstConcurrentTunnelSender() {
+        assertSendPoisonWinsAgainstConcurrentTunnelSender(NtbSendFailure.UNKNOWN)
+    }
+
+    @Test
+    fun partialWritePoisonWinsAgainstConcurrentTunnelSender() {
+        assertSendPoisonWinsAgainstConcurrentTunnelSender(NtbSendFailure.PARTIAL)
+    }
+
+    private fun assertSendPoisonWinsAgainstConcurrentTunnelSender(failure: NtbSendFailure) {
+        val competingPort = FakePort().apply {
+            failFirstSendWith = failure
+            blockFirstFailureRead = true
+        }
+        val competingTunnel = FakeTunnel()
+        path = NcmDataPath(competingPort, competingTunnel, EthernetEndpoint(CAR_IP), events, timing)
+        path.start()
+        try {
+            // receiveLoop's ARP reply is the first sender. Pause its failure read while the
+            // transmitter consumes a TUN packet and reaches the same sendLock.
+            competingPort.incoming.add(ntbOf(TestFrames.arpRequest(PHONE_MAC, PHONE_IP, CAR_IP)))
+            assertTrue(competingPort.firstFailureRead.await(2, TimeUnit.SECONDS))
+            competingTunnel.toRead.add(TestFrames.tcpSyn(CAR_IP, PHONE_IP, 30000, 40000))
+            assertTrue(competingTunnel.packetRead.await(2, TimeUnit.SECONDS))
+            competingPort.allowFirstFailureRead.countDown()
+
+            assertEquals(NcmDataPath.LinkDown.USB_LINK_LOST, events.linkDown.next())
+            assertEquals(1, competingPort.sendCalls, "$failure 后另一个发送源不得再调用 USB")
+        } finally {
+            competingPort.allowFirstFailureRead.countDown()
+            path.stop()
+        }
     }
 
     @Test
