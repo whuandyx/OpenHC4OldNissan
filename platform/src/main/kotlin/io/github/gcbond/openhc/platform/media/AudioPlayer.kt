@@ -323,7 +323,10 @@ class AudioPlayer(
             // 拿不到高优先级也照样放。
         }
         try {
-            ensureTrack(format.sampleRate, format.channels)
+            // close() may run before this daemon gets its first CPU slice. Do not create an
+            // AudioTrack for an object whose owner has already requested shutdown; the finally
+            // release remains on this playback thread and callers never need to join it.
+            if (!closed) ensureTrack(format.sampleRate, format.channels)
             while (!closed && !dead) {
                 val chunk = queue.take(POLL_MILLIS)
                 applyVolume(false)
@@ -361,6 +364,7 @@ class AudioPlayer(
     }
 
     private fun ensureTrack(sampleRate: Int, channels: Int): AudioTrack? {
+        if (closed) return null
         val current = track
         if (current != null && trackRate == sampleRate && trackChannels == channels) return current
         releaseTrack()

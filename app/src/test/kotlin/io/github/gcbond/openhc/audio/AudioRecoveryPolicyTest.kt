@@ -70,4 +70,23 @@ class AudioRecoveryPolicyTest {
             AudioRecoveryPolicy.retainsFormat(48_000, 2, "PCM_16", 44_100, 2, "PCM_16"),
         )
     }
+    @Test fun unreleasedOldPlayerGatesResetupAndFormatReplacement() {
+        assertEquals(
+            AudioReleaseGateDecision.WAIT,
+            AudioReleaseGatePolicy.beforeCreate(pending = true, released = false),
+        )
+        assertEquals(
+            AudioReleaseGateDecision.READY,
+            AudioReleaseGatePolicy.beforeCreate(pending = true, released = true),
+        )
+    }
+
+    @Test fun alreadyReleasedOldPlayerCanBeRemovedFromTheGate() {
+        assertEquals(false, AudioReleaseGatePolicy.shouldKeepPending(released = true))
+        assertEquals(true, AudioReleaseGatePolicy.shouldKeepPending(released = false))
+        assertEquals(
+            AudioReleaseGateDecision.READY,
+            AudioReleaseGatePolicy.beforeCreate(pending = false, released = false),
+        )
+    }
 }

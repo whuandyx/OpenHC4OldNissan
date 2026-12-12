@@ -66,7 +66,7 @@ internal class AudioOutput(
     private val unsupportedSessions = HashSet<String>()
     /** fatal 播放器替换次数和冷却状态，按一路保留，避免坏 HAL 触发无界重建。 */
     private val recoveryStates = HashMap<StreamKey, AudioRecoveryState>()
-    /** 旧 fatal 播放器还没在自己的线程完成 native 释放时，禁止并发建新播放器。 */
+    /** 旧播放器还没在自己的线程完成 native 释放时，禁止并发建新播放器。 */
     private val pendingReleases = HashMap<StreamKey, AudioPlayer>()
     private val recoveryLogAt = HashMap<StreamKey, Long>()
     private val recoveryExhaustedSignals = HashSet<StreamKey>()
@@ -141,14 +141,16 @@ internal class AudioOutput(
         }
 
         /** 关掉这一路。不要在持有 [lock] 时调用。 */
-        fun finish(awaitRelease: Boolean = player.isDead): Boolean {
+        fun finish() {
             synchronized(this) { finished = true }
-            sound(false)
-            player.close()
+            try {
+                sound(false)
+            } finally {
+                player.close()
+            }
             // close() 只发停止请求；资源仍由 AudioPlayer 自己的 owner thread 释放。
-            // fatal 替换路径把尚未完成的对象放进 pendingReleases，由后续新包轮询 isReleased，
+            // 替换、RESETUP 和格式切换把尚未完成的对象放进 pendingReleases，由后续新包轮询 isReleased，
             // 不在协议线程上 join native 播放线程。
-            return !awaitRelease || player.isReleased
         }
 
         fun label(): String = "${key.route.label}（${AudioBus.laneLabel(key.lane)}）"
@@ -202,18 +204,7 @@ internal class AudioOutput(
             deliver(packet, stale)
         } finally {
             for (stream in stale) {
-                val waitForRelease = stream.player.isDead
-                val released = stream.finish(waitForRelease)
-                if (waitForRelease && !released) synchronized(lock) {
-                    // 只保留仍未释放的那一个对象；新包到来时会再次检查 isReleased，绝不与
-                    // 旧播放线程并发接触 native AudioTrack/MediaCodec。
-                    pendingReleases[stream.key] = stream.player
-                    logRecoveryLocked(
-                        stream.key,
-                        "旧 fatal 播放器仍在收尾，暂不建替代播放器",
-                        SystemClock.elapsedRealtime(),
-                    )
-                }
+                finishStale(stream)
             }
         }
     }
@@ -240,8 +231,7 @@ internal class AudioOutput(
                 if (supersededPackets == 1L) {
                     // 之前从控制连接建出来的播放器也一起关掉：它里面还攒着同一份声音的旧数据，留着会继续放一遍。
                     val dup = streams.values.filter { it.key.dataSessionId.startsWith(AudioStreamInfo.CONTROL_SESSION_ID) }
-                    for (stream in dup) streams.remove(stream.key)
-                    stale += dup
+                    for (stream in dup) retireLocked(stream, stale)
                     DiagnosticLog.log(
                         TAG,
                         "[$attemptId] 数据连接已经在送声音，控制连接那一路是重复的，丢掉不放" +
@@ -445,8 +435,7 @@ internal class AudioOutput(
                 // 只在“已确认 fatal + 新有效包 + 格式仍一致”时走本地恢复。格式改变是
                 // 正常的会话重建路径，但也必须先等旧 dead 播放线程完成 owner-thread 释放。
                 if (!sameFormat) {
-                    streams.remove(key)
-                    stale += existing
+                    retireLocked(existing, stale)
                     DiagnosticLog.log(TAG, "[$attemptId] fatal 播放器格式已变，先收尾旧播放器再按新格式重建")
                     return null
                 }
@@ -454,8 +443,7 @@ internal class AudioOutput(
                 when (AudioRecoveryPolicy.decideFatal(true, state, now)) {
                     AudioRecoveryDecision.ALLOW -> {
                         recoveryStates[key] = AudioRecoveryPolicy.recordAttempt(state, now)
-                        streams.remove(key)
-                        stale += existing
+                        retireLocked(existing, stale)
                         DiagnosticLog.log(
                             TAG,
                             "[$attemptId] ${existing.label()}确认 fatal，收到新有效包；" +
@@ -479,17 +467,23 @@ internal class AudioOutput(
                 }
             }
             if (sameFormat) return existing
-            streams.remove(key)
-            stale += existing
-            // 非 fatal 的格式切换沿用原行为；新播放器创建前由调用方在出锁后关闭旧对象。
+            // 非 fatal 的格式切换也必须先走旧播放器的 owner-thread release gate；否则
+            // 当前包会在 finally 关闭旧对象之前建出新对象，两个 native owner 可能短暂并行。
+            retireLocked(existing, stale)
+            DiagnosticLog.log(TAG, "[$attemptId] 播放器格式改变，先收尾旧播放器再按新格式重建")
+            return null
         }
 
         pendingReleases[key]?.let { pending ->
-            if (!pending.isReleased) {
-                logRecoveryLocked(key, "等待旧播放器 owner thread 释放 native 资源", now)
-                return null
+            when (AudioReleaseGatePolicy.beforeCreate(pending = true, released = pending.isReleased)) {
+                AudioReleaseGateDecision.WAIT -> {
+                    logRecoveryLocked(key, "等待旧播放器 owner thread 释放 native 资源", now)
+                    return null
+                }
+                AudioReleaseGateDecision.READY -> {
+                    pendingReleases.remove(key)
+                }
             }
-            pendingReleases.remove(key)
         }
 
         recoveryStates[key]?.let { state ->
@@ -535,6 +529,39 @@ internal class AudioOutput(
             right.encoding.name,
         )
 
+    /**
+     * 在 [lock] 内把旧流从活动表移出并先登记 release gate，再由调用方出锁后 close。
+     * 先登记很重要：RESETUP、格式切换和控制流去重都可能在 close 尚未调度到 owner thread
+     * 前收到同一个 key 的新包；新包只能观察 gate，不能建并行的 native 播放器。
+     */
+    private fun retireLocked(stream: Stream, stale: MutableList<Stream>) {
+        if (streams[stream.key] !== stream) return
+        streams.remove(stream.key)
+        pendingReleases[stream.key] = stream.player
+        stale += stream
+    }
+
+    /**
+     * 关闭旧流并更新 release gate；不等待 owner thread。该方法只在协议线程出锁后调用。
+     * 若 close 后仍未释放，保留同一个播放器，后续新包通过 [isReleased] 再次检查。
+     */
+    private fun finishStale(stream: Stream) {
+        stream.finish()
+        synchronized(lock) {
+            if (pendingReleases[stream.key] === stream.player) {
+                if (AudioReleaseGatePolicy.shouldKeepPending(stream.player.isReleased)) {
+                    logRecoveryLocked(
+                        stream.key,
+                        "旧播放器仍在收尾，暂不建替代播放器",
+                        SystemClock.elapsedRealtime(),
+                    )
+                } else {
+                    pendingReleases.remove(stream.key)
+                }
+            }
+        }
+    }
+
     /** 仅在 [lock] 内调用；同一原因最多约每秒记一条，避免 dead 队列刷屏。 */
     private fun logRecoveryLocked(key: StreamKey, message: String, now: Long) {
         val last = recoveryLogAt[key]
@@ -551,12 +578,14 @@ internal class AudioOutput(
 
     private fun stopSession(dataSessionId: String, why: String) {
         val stopped = synchronized(lock) {
-            val gone = streams.values.filter { it.key.dataSessionId == dataSessionId }
-            for (stream in gone) streams.remove(stream.key)
+            val gone = ArrayList<Stream>()
+            for (stream in streams.values.toList()) {
+                if (stream.key.dataSessionId == dataSessionId) retireLocked(stream, gone)
+            }
             gone
         }
         for (stream in stopped) {
-            stream.finish()
+            finishStale(stream)
             DiagnosticLog.log(TAG, "[$attemptId] 关播放器：${stream.label()}，$why")
         }
     }
