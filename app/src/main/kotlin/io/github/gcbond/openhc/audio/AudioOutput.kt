@@ -20,6 +20,7 @@ import io.github.gcbond.openhc.platform.media.AudioFocusPolicy
 import io.github.gcbond.openhc.platform.media.AudioPlayer
 import io.github.gcbond.openhc.platform.media.AudioTuning
 import io.github.gcbond.openhc.platform.media.AudioUsage
+import io.github.gcbond.openhc.platform.compat.DiagLog
 import io.github.gcbond.openhc.settings.AudioPreferences
 import io.github.gcbond.openhc.settings.DiagnosticLog
 import java.io.Closeable
@@ -63,6 +64,12 @@ internal class AudioOutput(
     /** 一路一个播放器：键是（数据会话、SSRC、通道）。 */
     private val streams = LinkedHashMap<StreamKey, Stream>()
     private val unsupportedSessions = HashSet<String>()
+    /** fatal 播放器替换次数和冷却状态，按一路保留，避免坏 HAL 触发无界重建。 */
+    private val recoveryStates = HashMap<StreamKey, AudioRecoveryState>()
+    /** 旧 fatal 播放器还没在自己的线程完成 native 释放时，禁止并发建新播放器。 */
+    private val pendingReleases = HashMap<StreamKey, AudioPlayer>()
+    private val recoveryLogAt = HashMap<StreamKey, Long>()
+    private val recoveryExhaustedSignals = HashSet<StreamKey>()
 
     /** 焦点决定的各用途音量（新建的播放器也照这个设）。 */
     private val volumes = EnumMap<AudioUsage, Float>(AudioUsage::class.java)
@@ -101,14 +108,28 @@ internal class AudioOutput(
         lateinit var player: AudioPlayer
         var packets = 0L
         var pcmFrames = 0L
+        @Volatile var fatalFailure: String? = null
         private var sounding = false
         private var finished = false
 
         override fun onAudioPlayerEvent(event: AudioPlayer.Event) {
             if (event is AudioPlayer.Event.Failed) playbackFailures.incrementAndGet()
+            if (event is AudioPlayer.Event.Failed && event.fatal) {
+                fatalFailure = event.detail
+            }
             DiagnosticLog.log(TAG, "[$attemptId] ${label()}播放器：$event")
             when (event) {
-                is AudioPlayer.Event.Started, is AudioPlayer.Event.Resumed -> sound(true)
+                is AudioPlayer.Event.Started, is AudioPlayer.Event.Resumed -> {
+                    sound(true)
+                    // 只有仍在 streams 中的这一路成功出声，才清掉本路之前的恢复预算；迟到的旧
+                    // 播放器回调不能把新播放器的限制重置掉。
+                    synchronized(lock) {
+                        if (streams[key] === this) {
+                            recoveryStates.remove(key)
+                            recoveryExhaustedSignals.remove(key)
+                        }
+                    }
+                }
                 is AudioPlayer.Event.Starved -> sound(false)
                 is AudioPlayer.Event.Failed -> if (event.fatal) sound(false)
                 else -> Unit
@@ -128,10 +149,11 @@ internal class AudioOutput(
         }
 
         /** 关掉这一路。不要在持有 [lock] 时调用。 */
-        fun finish() {
+        fun finish(awaitRelease: Boolean = player.isDead): Boolean {
             synchronized(this) { finished = true }
             sound(false)
             player.close()
+            return !awaitRelease || player.awaitReleased(RECOVERY_RELEASE_TIMEOUT_MILLIS)
         }
 
         fun label(): String = "${key.route.label}（${AudioBus.laneLabel(key.lane)}）"
@@ -184,7 +206,20 @@ internal class AudioOutput(
         try {
             deliver(packet, stale)
         } finally {
-            for (stream in stale) stream.finish()
+            for (stream in stale) {
+                val waitForRelease = stream.player.isDead
+                val released = stream.finish(waitForRelease)
+                if (waitForRelease && !released) synchronized(lock) {
+                    // 只保留仍未释放的那一个对象；新包到来时会再次检查 isReleased，绝不与
+                    // 旧播放线程并发接触 native AudioTrack/MediaCodec。
+                    pendingReleases[stream.key] = stream.player
+                    logRecoveryLocked(
+                        stream.key,
+                        "旧 fatal 播放器仍在收尾，暂不建替代播放器",
+                        SystemClock.elapsedRealtime(),
+                    )
+                }
+            }
         }
     }
 
@@ -241,6 +276,16 @@ internal class AudioOutput(
                         "突发超限丢 ${target.droppedMillis}ms，放空 ${target.starvations} 次$underruns；${target.clockDiagnostic}；" +
                         "源序号=${packet.sequence}，RTP时间戳=${packet.timestamp}，包长=${packet.length}B，累计PCM帧=${stream.pcmFrames}",
                 )
+                DiagLog.i(
+                    TAG,
+                    "[$attemptId] audio_progress lane=${stream.label()} format=${target.format} " +
+                        "input_frames=${target.inputFrames} queue_frames=${target.queuedFrames} " +
+                        "input_age_ms=${target.inputAgeMillis ?: "na"} " +
+                        "queue_ms=${target.queuedMillis} written_frames=${target.writtenFrames} " +
+                        "played_frames=${target.playedFrames} progress_age_ms=${target.progressAgeMillis ?: "na"} " +
+                        "error=${target.lastError ?: "none"} pcm_peak=${target.pcmPeak ?: "na"} " +
+                        "clipped_samples=${target.clippedSamples}",
+                )
             }
         }
     }
@@ -264,7 +309,13 @@ internal class AudioOutput(
             closed = true
             publishPerformanceLocked(force = true)
             AudioPerformanceStore.end(performanceToken)
-            streams.values.toList().also { streams.clear() }
+            streams.values.toList().also {
+                streams.clear()
+                recoveryStates.clear()
+                pendingReleases.clear()
+                recoveryLogAt.clear()
+                recoveryExhaustedSignals.clear()
+            }
         }
         for (stream in all) stream.finish()
         // 各路的「停止出声」已经投给焦点控制；它在这些之后放掉全部焦点、停线程。
@@ -286,7 +337,16 @@ internal class AudioOutput(
                 AudioLanePerformance(stream.usage.label, player.tuning.playbackMode.key,
                     player.queuedMillis, player.latency, player.starvations, player.droppedMillis,
                     player.trimmedMillis + player.startTrimmedMillis, player.trackUnderruns,
-                    player.format.toString(), stream.packets)
+                    player.format.toString(), stream.packets,
+                    inputFrames = player.inputFrames,
+                    inputAgeMillis = player.inputAgeMillis,
+                    writtenFrames = player.writtenFrames,
+                    playedFrames = player.playedFrames,
+                    progressAgeMillis = player.progressAgeMillis,
+                    lastError = player.lastError,
+                    pcmPeak = player.pcmPeak,
+                    clippedSamples = player.clippedSamples,
+                )
             }, playbackFailures.get(),
         ))
     }
@@ -373,11 +433,6 @@ internal class AudioOutput(
     private fun streamFor(packet: AudioPacket, stale: MutableList<Stream>): Stream? {
         val info = packet.stream
         val key = StreamKey(info.dataSessionId, packet.lane, packet.route)
-        streams[key]?.let { existing ->
-            if (existing.player.format.encoding == encodingOf(packet.codec)) return existing
-            streams.remove(key)
-            stale += existing
-        }
         if (info.dataSessionId in unsupportedSessions) return null
         val encoding = encodingOf(packet.codec)
         if (encoding == AudioPlayer.Encoding.PCM_16 && info.bitsPerSample != 16) {
@@ -387,6 +442,77 @@ internal class AudioOutput(
             AudioPlayer.Format(info.sampleRate, info.channels, encoding)
         } catch (e: IllegalArgumentException) {
             return unsupported(info, e.message ?: "格式不支持")
+        }
+        val now = SystemClock.elapsedRealtime()
+        streams[key]?.let { existing ->
+            val sameFormat = sameFormat(existing.player.format, format)
+            if (existing.player.isDead || existing.fatalFailure != null) {
+                // 只在“已确认 fatal + 新有效包 + 格式仍一致”时走本地恢复。格式改变是
+                // 正常的会话重建路径，但也必须先等旧 dead 播放线程完成 owner-thread 释放。
+                if (!sameFormat) {
+                    streams.remove(key)
+                    stale += existing
+                    DiagnosticLog.log(TAG, "[$attemptId] fatal 播放器格式已变，先收尾旧播放器再按新格式重建")
+                    return null
+                }
+                val state = recoveryStates[key] ?: AudioRecoveryState()
+                when (AudioRecoveryPolicy.decideFatal(true, state, now)) {
+                    AudioRecoveryDecision.ALLOW -> {
+                        recoveryStates[key] = AudioRecoveryPolicy.recordAttempt(state, now)
+                        streams.remove(key)
+                        stale += existing
+                        DiagnosticLog.log(
+                            TAG,
+                            "[$attemptId] ${existing.label()}确认 fatal，收到新有效包；" +
+                                "安排第 ${state.attempts + 1}/${AudioRecoveryPolicy.MAX_ATTEMPTS} 次本地播放器替换" +
+                                "（${existing.fatalFailure ?: existing.player.lastError ?: "无错误详情"}）",
+                        )
+                        return null
+                    }
+                    AudioRecoveryDecision.COOLDOWN -> {
+                        logRecoveryLocked(key, "fatal 播放器仍在冷却，丢弃送往 dead 对象的新包", now)
+                        return null
+                    }
+                    AudioRecoveryDecision.LIMIT -> {
+                        if (recoveryExhaustedSignals.add(key)) {
+                            DiagLog.w("OpenHC-DiagnosticSignal", "incident:audio_recovery_exhausted")
+                        }
+                        logRecoveryLocked(key, "fatal 播放器替换次数已耗尽，保留格式并等待会话结束", now)
+                        return null
+                    }
+                    AudioRecoveryDecision.NOT_FATAL -> return null
+                }
+            }
+            if (sameFormat) return existing
+            streams.remove(key)
+            stale += existing
+            // 非 fatal 的格式切换沿用原行为；新播放器创建前由调用方在出锁后关闭旧对象。
+        }
+
+        pendingReleases[key]?.let { pending ->
+            if (!pending.isReleased) {
+                logRecoveryLocked(key, "等待旧播放器 owner thread 释放 native 资源", now)
+                return null
+            }
+            pendingReleases.remove(key)
+        }
+
+        recoveryStates[key]?.let { state ->
+            when (AudioRecoveryPolicy.decideReplacement(state, now)) {
+                AudioRecoveryDecision.COOLDOWN -> {
+                    logRecoveryLocked(key, "本地播放器替换处于冷却，暂不建新音轨", now)
+                    return null
+                }
+                AudioRecoveryDecision.LIMIT -> {
+                    // 当前策略不会在 awaitingReplacement 阶段返回 LIMIT；保留分支是为了
+                    // 让未来调整预算时仍然安全地不建无限播放器。
+                    logRecoveryLocked(key, "本地播放器替换预算已耗尽，暂不建新音轨", now)
+                    return null
+                }
+                AudioRecoveryDecision.ALLOW ->
+                    recoveryStates[key] = AudioRecoveryPolicy.replacementCreated(state)
+                AudioRecoveryDecision.NOT_FATAL -> Unit
+            }
         }
         val usage = usageOf(packet.route)
         val stream = Stream(key, usage)
@@ -402,6 +528,24 @@ internal class AudioOutput(
                 "（按载荷判断是 ${packet.codec.label}，声明的是 ${info.codec.label}）；${stream.player.tuning}",
         )
         return stream
+    }
+
+    private fun sameFormat(left: AudioPlayer.Format, right: AudioPlayer.Format): Boolean =
+        AudioRecoveryPolicy.retainsFormat(
+            left.sampleRate,
+            left.channels,
+            left.encoding.name,
+            right.sampleRate,
+            right.channels,
+            right.encoding.name,
+        )
+
+    /** 仅在 [lock] 内调用；同一原因最多约每秒记一条，避免 dead 队列刷屏。 */
+    private fun logRecoveryLocked(key: StreamKey, message: String, now: Long) {
+        val last = recoveryLogAt[key]
+        if (last != null && last != Long.MIN_VALUE && now - last < RECOVERY_LOG_SPACING_MILLIS) return
+        recoveryLogAt[key] = now
+        DiagnosticLog.log(TAG, "[$attemptId] 音频恢复：$message")
     }
 
     private fun unsupported(stream: AudioStreamInfo, why: String): Stream? {
@@ -433,6 +577,10 @@ internal class AudioOutput(
 
         /** 控制连接上的声音这么久之内收到过，就算还在放。 */
         private const val CONTROL_AUDIO_ACTIVE_MS = 1_500L
+
+        /** fatal 收尾只在协议线程上等待这么久；超时后由 pendingReleases 继续保护建轨。 */
+        private const val RECOVERY_RELEASE_TIMEOUT_MILLIS = 500L
+        private const val RECOVERY_LOG_SPACING_MILLIS = 1_000L
 
         fun encodingOf(codec: AudioCodec): AudioPlayer.Encoding =
             if (codec == AudioCodec.PCM) AudioPlayer.Encoding.PCM_16 else AudioPlayer.Encoding.AAC

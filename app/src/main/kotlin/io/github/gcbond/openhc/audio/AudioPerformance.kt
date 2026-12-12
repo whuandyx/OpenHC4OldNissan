@@ -13,6 +13,22 @@ data class AudioLanePerformance(
     val underruns: Int?,
     val format: String,
     val packets: Long,
+    /** 已接受进播放器队列的输入帧（AAC 按每帧 1024 个采样计）。 */
+    val inputFrames: Long = 0,
+    /** 距最近一次接受输入帧的时间；尚未收到输入时为 null。 */
+    val inputAgeMillis: Long? = null,
+    /** 已从队列写入 AudioTrack 的帧；不等于车机已经听到。 */
+    val writtenFrames: Long = 0,
+    /** AudioTrack 播放头最近一次由播放器线程观察到的帧位置。 */
+    val playedFrames: Long = 0,
+    /** 距最近一次写入或播放头前进的时间；尚未有输出时为 null。 */
+    val progressAgeMillis: Long? = null,
+    /** 最近一次本地播放器错误；不包含音频内容或身份信息。 */
+    val lastError: String? = null,
+    /** 16 位 PCM 输出样本绝对值峰值；没有 PCM 输出时为 null。 */
+    val pcmPeak: Int? = null,
+    /** 16 位 PCM 输出中恰好达到满幅的样本数。 */
+    val clippedSamples: Long = 0,
 )
 
 data class AudioPerformance(

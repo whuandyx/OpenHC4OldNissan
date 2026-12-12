@@ -6,6 +6,7 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
 import android.os.Process
+import android.os.SystemClock
 import io.github.gcbond.openhc.platform.compat.DiagLog
 import java.io.Closeable
 import java.nio.ByteBuffer
@@ -148,7 +149,10 @@ class AudioPlayer(
     private var silenceBuffer = ByteArray(0)
     private var concealedFrames = 0L
     private var started = false
+    @Volatile
     private var dead = false
+    @Volatile
+    private var released = false
     private var decoder: MediaCodec? = null
     private var decoderErrors = 0
 
@@ -161,7 +165,23 @@ class AudioPlayer(
     private var dropReportAt = 0L
     private var appliedVolume = 1f
     private var latencyAt = 0L
-    private val inputFrames = java.util.concurrent.atomic.AtomicLong()
+    private val inputFrameCounter = java.util.concurrent.atomic.AtomicLong()
+    @Volatile
+    private var lastInputAtMillis = 0L
+    @Volatile
+    private var writtenFramesSnapshot = 0L
+    @Volatile
+    private var playedFramesSnapshot = 0L
+    @Volatile
+    private var lastWriteAtMillis = 0L
+    @Volatile
+    private var lastPlayedAtMillis = 0L
+    @Volatile
+    private var errorSnapshot: String? = null
+    @Volatile
+    private var pcmPeakSnapshot: Int? = null
+    @Volatile
+    private var clippedSamplesSnapshot = 0L
     private val inputClock = AudioRateWindow()
     private val outputClock = AudioRateWindow(unsignedHead = true, minimumMillis = 250)
     @Volatile var clockDiagnostic: String = "音频时钟尚未采样"
@@ -189,6 +209,49 @@ class AudioPlayer(
     /** 已经入队、还没写进 AudioTrack 的毫秒数（粗略，给日志用）。 */
     val queuedMillis: Long get() = queue.bufferedFrames * 1000 / format.sampleRate
 
+    /** 已经入队、还没写进 AudioTrack 的帧数。 */
+    val queuedFrames: Long get() = queue.bufferedFrames.toLong()
+
+    /** 已复制并接受的输入帧数。 */
+    val inputFrames: Long get() = inputFrameCounter.get()
+
+    /** 距最近一次接受输入帧的时间；尚未收到输入时为 null。 */
+    val inputAgeMillis: Long?
+        get() {
+            val at = lastInputAtMillis
+            if (at <= 0L) return null
+            return (SystemClock.elapsedRealtime() - at).coerceAtLeast(0L)
+        }
+
+    /** 已从队列写入 AudioTrack 的累计帧数。 */
+    val writtenFrames: Long get() = writtenFramesSnapshot
+
+    /** 播放线程最近观察到的 AudioTrack 播放头位置。 */
+    val playedFrames: Long get() = playedFramesSnapshot
+
+    /** 距最近一次成功写入或播放头前进的时间；尚未有输出进度时为 null。 */
+    val progressAgeMillis: Long?
+        get() {
+            val at = maxOf(lastWriteAtMillis, lastPlayedAtMillis)
+            if (at <= 0L) return null
+            return (SystemClock.elapsedRealtime() - at).coerceAtLeast(0L)
+        }
+
+    /** 最近一次本地播放器错误，供诊断快照使用。 */
+    val lastError: String? get() = errorSnapshot
+
+    /** 16 位 PCM 输出的绝对值峰值；没有输出样本时为 null。 */
+    val pcmPeak: Int? get() = pcmPeakSnapshot
+
+    /** 16 位 PCM 输出中达到满幅的样本数。 */
+    val clippedSamples: Long get() = clippedSamplesSnapshot
+
+    /** 已确认 fatal、播放线程不会再消费输入。只由 fatal 路径置 true。 */
+    val isDead: Boolean get() = dead
+
+    /** 播放线程的 native 资源已经在 owner thread 完成释放。 */
+    val isReleased: Boolean get() = released
+
     /** 累计放空次数。 */
     val starvations: Int get() = queue.starvations
 
@@ -205,18 +268,20 @@ class AudioPlayer(
     /** 放一段 PCM（[bigEndian] 为 true 时按大端的 16 位采样读）。复制后入队，不阻塞。尾部不足一帧的字节丢掉。 */
     fun queuePcm(data: ByteArray, offset: Int, length: Int, bigEndian: Boolean) {
         check(format.encoding == Encoding.PCM_16) { "这个播放器不是 PCM 的" }
-        if (closed) return
+        if (closed || dead) return
         val copy = PcmBytes.copyLittleEndian(data, offset, length, format.frameBytes, bigEndian)
         if (copy.isEmpty()) return
-        inputFrames.addAndGet((copy.size / format.frameBytes).toLong())
+        inputFrameCounter.addAndGet((copy.size / format.frameBytes).toLong())
+        lastInputAtMillis = SystemClock.elapsedRealtime()
         queue.offer(copy, copy.size / format.frameBytes)
     }
 
     /** 放一个 AAC 帧（一个 RTP 包的载荷，可以带 ADTS 头）。复制后入队，不阻塞。 */
     fun queueAac(data: ByteArray, offset: Int, length: Int) {
         check(format.encoding == Encoding.AAC) { "这个播放器不是 AAC 的" }
-        if (closed || length <= 0) return
-        inputFrames.addAndGet(AacConfig.SAMPLES_PER_FRAME.toLong())
+        if (closed || dead || length <= 0) return
+        inputFrameCounter.addAndGet(AacConfig.SAMPLES_PER_FRAME.toLong())
+        lastInputAtMillis = SystemClock.elapsedRealtime()
         queue.offer(data.copyOfRange(offset, offset + length), AacConfig.SAMPLES_PER_FRAME)
     }
 
@@ -279,9 +344,19 @@ class AudioPlayer(
                 refreshLatency()
             }
         } catch (e: Exception) {
-            emit(Event.Failed("${e.javaClass.simpleName}：${e.message}", fatal = true))
+            fatal("${e.javaClass.simpleName}：${e.message}")
         } finally {
-            release()
+            try {
+                release()
+            } catch (e: Exception) {
+                // 释放仍由 owner thread 完成；即使老 HAL 的 release 抛异常，也要把已结束状态
+                // 暴露给上层，避免它把一个永远不会再消费输入的对象留在缓存里。
+                rememberError("释放播放资源失败：${e.javaClass.simpleName}：${e.message}")
+                dead = true
+                DiagLog.w("OpenHC-DiagnosticSignal", "incident:audio_release_failure")
+            } finally {
+                released = true
+            }
         }
     }
 
@@ -344,10 +419,14 @@ class AudioPlayer(
         if (now - latencyAt < LATENCY_REFRESH_NANOS) return
         latencyAt = now
         val t = track ?: return
-        if (!started) return
         val head = t.playbackHeadPosition.toLong() and UINT32
+        if (head != playedFramesSnapshot) {
+            playedFramesSnapshot = head
+            lastPlayedAtMillis = SystemClock.elapsedRealtime()
+        }
+        if (!started) return
         val clockMillis = now / 1_000_000
-        val received = inputClock.observe(clockMillis, inputFrames.get())
+        val received = inputClock.observe(clockMillis, inputFrameCounter.get())
         val consumed = if (playing) outputClock.observe(clockMillis, head) else null
         fun describe(sample: AudioRateWindow.Sample?): String = sample?.let {
             "${it.framesPerSecond}帧/s（窗口${it.millis}ms，距今${clockMillis - it.atMillis}ms）"
@@ -379,6 +458,7 @@ class AudioPlayer(
     private fun writePcm(data: ByteArray, offset: Int, length: Int) {
         val t = track ?: return
         if (length == 0) return
+        observePcm(data, offset, length)
         continuity?.let { flow ->
             writeContinuousPcm(t, flow, data, offset, length)
             return
@@ -399,6 +479,7 @@ class AudioPlayer(
             clockMillis = { System.nanoTime() / 1_000_000 },
         )
         framesWritten += result.bytes / trackFrameBytes
+        recordWritten(result.bytes / trackFrameBytes)
         if (beginning && result.bytes > 0) {
             if (!started) {
                 started = true
@@ -436,8 +517,34 @@ class AudioPlayer(
             { done, count -> io.github.gcbond.openhc.platform.compat.PlatformCompat.writeBlocking(t, data, offset + done, count) },
             { Thread.sleep(5) }, { System.nanoTime() / 1_000_000 })
         framesWritten += result.bytes / trackFrameBytes
+        recordWritten(result.bytes / trackFrameBytes)
         result.failure?.let { fatal(it) }
         return result.bytes
+    }
+
+    /** 更新诊断计数；AudioTrack 仍只由播放线程接触。 */
+    private fun recordWritten(frames: Long) {
+        if (frames <= 0L) return
+        writtenFramesSnapshot += frames
+        lastWriteAtMillis = SystemClock.elapsedRealtime()
+    }
+
+    /** 在播放线程上统计少量 PCM 峰值信息，不保存或记录音频内容。 */
+    private fun observePcm(data: ByteArray, offset: Int, length: Int) {
+        val end = (offset + length).coerceAtMost(data.size)
+        var peak = pcmPeakSnapshot ?: 0
+        var clipped = 0L
+        var index = offset
+        while (index + 1 < end) {
+            val raw = (data[index].toInt() and 0xff) or (data[index + 1].toInt() shl 8)
+            val sample = if (raw and 0x8000 != 0) raw or -0x1_0000 else raw
+            val magnitude = if (sample == Short.MIN_VALUE.toInt()) 32768 else kotlin.math.abs(sample)
+            if (magnitude > peak) peak = magnitude
+            if (sample == Short.MIN_VALUE.toInt() || sample == Short.MAX_VALUE.toInt()) clipped++
+            index += 2
+        }
+        if (peak > (pcmPeakSnapshot ?: 0)) pcmPeakSnapshot = peak
+        if (clipped > 0L) clippedSamplesSnapshot += clipped
     }
 
     /** 调用方要的音量变了（或刚建好音轨，[force]）就设到音轨上。 */
@@ -613,15 +720,26 @@ class AudioPlayer(
         decoderInFrames = 0
         decoderOutFrames = 0
         val fatal = decoderErrors >= MAX_DECODER_ERRORS
+        rememberError(detail)
+        if (fatal) {
+            dead = true
+            DiagLog.w("OpenHC-DiagnosticSignal", "incident:audio_fatal")
+        }
         emit(Event.Failed(detail, fatal))
-        if (fatal) dead = true
     }
 
     // ---------------- 收尾 ----------------
 
     private fun fatal(detail: String) {
         dead = true
+        rememberError(detail)
+        DiagLog.w("OpenHC-DiagnosticSignal", "incident:audio_fatal")
         emit(Event.Failed(detail, fatal = true))
+    }
+
+    private fun rememberError(detail: String) {
+        // 错误只用于结构化诊断，截断避免 HAL 返回超长文本挤掉现场进度信息。
+        errorSnapshot = detail.take(MAX_ERROR_LENGTH)
     }
 
     private fun release() {
@@ -654,7 +772,11 @@ class AudioPlayer(
         } catch (e: Exception) {
             // 忽略。
         }
-        t.release()
+        try {
+            t.release()
+        } catch (e: RuntimeException) {
+            rememberError("释放 AudioTrack 失败：${e.javaClass.simpleName}：${e.message}")
+        }
     }
 
     private fun emit(event: Event) {
@@ -676,6 +798,7 @@ class AudioPlayer(
         /** 送进一帧后等它解出来的上限。 */
         const val OUTPUT_WAIT_US = 5_000L
         const val MAX_DECODER_ERRORS = 5
+        private const val MAX_ERROR_LENGTH = 160
 
         /** 打印前几帧 AAC 的字节诊断，用来定位「解码器一直报 0x4004」这类帧格式问题。 */
         private const val DIAGNOSTIC_FRAMES = 6
