@@ -10,6 +10,7 @@ import io.github.gcbond.openhc.core.common.MalformedMessageException
 import io.github.gcbond.openhc.platform.net.NtbOutLayout
 import io.github.gcbond.openhc.platform.net.NtbPort
 import io.github.gcbond.openhc.platform.net.NtbPortError
+import io.github.gcbond.openhc.platform.net.NtbSendFailure
 import java.io.Closeable
 import java.io.IOException
 
@@ -49,6 +50,10 @@ internal class NcmUsbLink private constructor(
     override var lastError: String? = null
         private set
 
+    @Volatile
+    override var lastSendFailure: NtbSendFailure? = null
+        private set
+
     override fun receive(buffer: ByteArray, timeoutMs: Int): Int {
         val startedAt = SystemClock.elapsedRealtime()
         val n = try {
@@ -72,10 +77,33 @@ internal class NcmUsbLink private constructor(
         }
     }
 
-    override fun send(buffer: ByteArray, length: Int, timeoutMs: Int): Boolean = try {
-        connection.bulkTransfer(bulkOut, buffer, length, timeoutMs) == length
-    } catch (e: RuntimeException) {
-        false
+    override fun send(buffer: ByteArray, length: Int, timeoutMs: Int): Boolean {
+        val result = try {
+            connection.bulkTransfer(bulkOut, buffer, length, timeoutMs)
+        } catch (e: RuntimeException) {
+            lastSendFailure = NtbSendFailure.RETRYABLE
+            lastError = "bulkTransfer OUT 抛异常：${e.javaClass.simpleName}: ${e.message}"
+            return false
+        }
+        return when {
+            result == length -> {
+                lastSendFailure = null
+                lastError = null
+                true
+            }
+            result > 0 -> {
+                // 只有前缀已经交给 USB 时才禁止重试整块 NTB；0 和 -1 没有证据表明
+                // 设备消费了数据，交给上层的有限重试/回收策略处理。
+                lastSendFailure = NtbSendFailure.PARTIAL
+                lastError = "bulkTransfer OUT 短写：$result/$length 字节"
+                false
+            }
+            else -> {
+                lastSendFailure = NtbSendFailure.RETRYABLE
+                lastError = "bulkTransfer OUT 返回 $result（可暂时重试）"
+                false
+            }
+        }
     }
 
     /**

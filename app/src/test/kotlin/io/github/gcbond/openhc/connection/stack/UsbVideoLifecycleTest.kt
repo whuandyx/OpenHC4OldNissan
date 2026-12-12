@@ -4,11 +4,13 @@ import io.github.gcbond.openhc.core.session.*
 import io.github.gcbond.openhc.platform.net.*
 import io.github.gcbond.openhc.platform.net.stack.UserSpaceStack
 import io.github.gcbond.openhc.platform.net.tcp.TcpConnection
+import io.github.gcbond.openhc.platform.net.tcp.TcpHeader
 import io.github.gcbond.openhc.platform.net.tcp.TcpTuple
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.Collections
 import kotlin.test.*
 
@@ -20,13 +22,22 @@ class UsbVideoLifecycleTest {
         this[at] = (value ushr 8).toByte(); this[at + 1] = value.toByte()
     }
 
-    private inner class Peer : NtbPort {
+    private inner class Peer : NtbPort, NtbPortError {
         private val stack = UserSpaceStack(phone)
         private val incoming = LinkedBlockingQueue<ByteArray>()
         private var connection: TcpConnection? = null
         private var resetBlock: ByteArray? = null
         private var resetRead = false
         @Volatile var sendFailuresRemaining = 0
+        @Volatile var configuredSendFailure: NtbSendFailure? = null
+        @Volatile var reclaimResult = false
+        @Volatile var reclaimCalls = 0
+        @Volatile var blockNextSend = false
+        val sendEntered = CountDownLatch(1)
+        val releaseSend = CountDownLatch(1)
+        private val sendBlockClaimed = AtomicBoolean(false)
+        @Volatile override var lastError: String? = null
+        @Volatile override var lastSendFailure: NtbSendFailure? = null
         val sendAttempts = Collections.synchronizedList(mutableListOf<ByteArray>())
         val successfulSends = Collections.synchronizedList(mutableListOf<ByteArray>())
         val tcpPayloadsFromCar = Collections.synchronizedList(mutableListOf<ByteArray>())
@@ -77,36 +88,53 @@ class UsbVideoLifecycleTest {
             block.copyInto(buffer)
             return block.size
         }
-        @Synchronized override fun send(buffer: ByteArray, length: Int, timeoutMs: Int): Boolean {
+        override fun send(buffer: ByteArray, length: Int, timeoutMs: Int): Boolean {
             val copy = buffer.copyOfRange(0, length)
             sendAttempts += copy
             if (sendFailuresRemaining > 0) {
                 sendFailuresRemaining--
+                lastSendFailure = NtbSendFailure.RETRYABLE
                 return false
             }
-            successfulSends += copy
-            Ntb16.parse(buffer, 0, length) { data, offset, size ->
-                if (Ethernet.etherType(data, offset) == Ethernet.TYPE_IPV4) {
-                    val ipOffset = offset + Ethernet.HEADER_LENGTH
-                    val ipHeader = Ipv4.headerLength(data, ipOffset)
-                    val tcpOffset = ipOffset + ipHeader
-                    val tcpLength = Ipv4.totalLength(data, ipOffset) - ipHeader
-                    val tcp = TcpHeader.parse(data, tcpOffset, tcpLength)
-                    if (tcp != null && tcpLength > tcp.headerLength) {
-                        tcpPayloadsFromCar += data.copyOfRange(
-                            tcpOffset + tcp.headerLength,
-                            tcpOffset + tcpLength,
-                        )
-                    }
-                    stack.onIpv4Packet(data, offset + 14, size - 14, now())
-                }
+            configuredSendFailure?.let {
+                lastSendFailure = it
+                return false
             }
-            // The fake phone consumes the car->phone stream immediately, so this peer's own
-            // bounded receive window does not hide the runner's partial-write behavior.
-            val drain = ByteArray(8192)
-            while ((connection?.read(drain) ?: 0) > 0) { }
-            flush()
+            lastSendFailure = null
+            if (blockNextSend && sendBlockClaimed.compareAndSet(false, true)) {
+                sendEntered.countDown()
+                check(releaseSend.await(3, TimeUnit.SECONDS))
+            }
+            synchronized(this) {
+                successfulSends += copy
+                Ntb16.parse(buffer, 0, length) { data, offset, size ->
+                    if (Ethernet.etherType(data, offset) == Ethernet.TYPE_IPV4) {
+                        val ipOffset = offset + Ethernet.HEADER_LENGTH
+                        val ipHeader = Ipv4.headerLength(data, ipOffset)
+                        val tcpOffset = ipOffset + ipHeader
+                        val tcpLength = Ipv4.totalLength(data, ipOffset) - ipHeader
+                        val tcp = TcpHeader.parse(data, tcpOffset, tcpLength)
+                        if (tcp != null && tcpLength > tcp.headerLength) {
+                            tcpPayloadsFromCar += data.copyOfRange(
+                                tcpOffset + tcp.headerLength,
+                                tcpOffset + tcpLength,
+                            )
+                        }
+                        stack.onIpv4Packet(data, offset + 14, size - 14, now())
+                    }
+                }
+                // The fake phone consumes the car->phone stream immediately, so this peer's own
+                // bounded receive window does not hide the runner's partial-write behavior.
+                val drain = ByteArray(8192)
+                while ((connection?.read(drain) ?: 0) > 0) { }
+                flush()
+            }
             return true
+        }
+
+        @Synchronized override fun reclaim(): Boolean {
+            reclaimCalls++
+            return reclaimResult
         }
     }
 
@@ -144,8 +172,10 @@ class UsbVideoLifecycleTest {
         peer: Peer,
         grace: Long = 500,
         maxQueuedFrames: Int = 256,
+        maxQueuedBlocks: Int = 128,
+        logs: MutableList<String>? = null,
     ): UsbSocketRunner {
-        val logs = Collections.synchronizedList(mutableListOf<String>())
+        val capturedLogs = logs ?: Collections.synchronizedList(mutableListOf<String>())
         val runner = UsbSocketRunner(
             logic,
             {},
@@ -155,7 +185,8 @@ class UsbVideoLifecycleTest {
                 stopGraceMillis = grace,
                 maxQueuedFrames = maxQueuedFrames,
                 maxQueuedFrameBytes = maxQueuedFrames * 2048,
-                log = { logs += it },
+                maxQueuedBlocks = maxQueuedBlocks,
+                log = { capturedLogs += it },
             ),
         )
         runner.start()
@@ -163,7 +194,7 @@ class UsbVideoLifecycleTest {
         peer.connect()
         if (!logic.connected.await(2, TimeUnit.SECONDS)) {
             runner.close()
-            fail("握手失败：${logs.joinToString("\n")}；runner failure=${runner.failure}")
+            fail("握手失败：${capturedLogs.joinToString("\n")}；runner failure=${runner.failure}")
         }
         return runner
     }
@@ -231,6 +262,58 @@ class UsbVideoLifecycleTest {
         }
     }
 
+    @Test fun blockedUsbOutDoesNotBlockVideoErrorControlTaskWhenInboundIsFull() {
+        val entered = CountDownLatch(1)
+        val releaseVideo = CountDownLatch(1)
+        val logic = Logic {
+            entered.countDown()
+            check(releaseVideo.await(3, TimeUnit.SECONDS))
+            error("bad encrypted video")
+        }
+        val peer = Peer()
+        val logs = Collections.synchronizedList(mutableListOf<String>())
+        val runner = start(
+            logic,
+            peer,
+            maxQueuedFrames = 1,
+            maxQueuedBlocks = 1,
+            logs = logs,
+        )
+        try {
+            // Keep one USB OUT write synchronously blocked while the protocol thread receives
+            // video frames. A later ACK fills the one-block queue, and the raw-frame queue then
+            // reaches its bound; the worker's error callback must still be accepted immediately.
+            peer.blockNextSend = true
+            runner.submit { listOf(SessionAction.Write(2, "block-out".toByteArray())) }
+            assertTrue(peer.sendEntered.await(2, TimeUnit.SECONDS))
+            peer.video(byteArrayOf(1))
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            repeat(12) { peer.video(byteArrayOf((it + 2).toByte())) }
+            assertTrue(
+                eventually(2_000) {
+                    logs.any { it == "incident:transport_outbound_overflow" } &&
+                        logs.any { it == "incident:transport_inbound_backpressure" }
+                },
+                "测试没有形成 OUT→入站背压：${logs.joinToString(" | ")}",
+            )
+            val submitStarted = System.nanoTime()
+            runner.submit { emptyList() }
+            val submitElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - submitStarted)
+            assertTrue(submitElapsedMs < 500, "普通控制任务不能在入站队列满时阻塞 $submitElapsedMs ms")
+            assertTrue(eventually(500) { logs.any { it == "incident:transport_control_overflow" } })
+
+            releaseVideo.countDown()
+            assertTrue(logic.closed.await(2, TimeUnit.SECONDS), "视频错误回调不应等待入站队列腾空")
+            assertEquals(listOf("parser-error"), logic.order.toList())
+            peer.releaseSend.countDown()
+            assertTrue(runner.awaitTermination(2_000))
+        } finally {
+            releaseVideo.countDown()
+            peer.releaseSend.countDown()
+            runner.close()
+        }
+    }
+
     @Test fun parserFailureIsNotOverwrittenByAnEarlierQueuedTcpReset() {
         val entered = CountDownLatch(1)
         val releaseVideo = CountDownLatch(1)
@@ -270,7 +353,7 @@ class UsbVideoLifecycleTest {
         try {
             val before = peer.sendAttempts.size
             peer.sendFailuresRemaining = 2
-            runner.submit { listOf(SessionAction.Write(1, "fifo-write".toByteArray())) }
+            runner.submit { listOf(SessionAction.Write(2, "fifo-write".toByteArray())) }
             assertTrue(
                 eventually(2000) { peer.successfulSends.size > 0 && peer.sendAttempts.size >= before + 3 },
                 "发送线程没有在失败后重试队首块",
@@ -281,13 +364,64 @@ class UsbVideoLifecycleTest {
         } finally { runner.close() }
     }
 
+    @Test fun partialUsbWriteEndsLinkWithoutRetryingWholeNtb() {
+        val logic = Logic { }
+        val peer = Peer()
+        val runner = start(logic, peer)
+        try {
+            val before = peer.sendAttempts.size
+            peer.configuredSendFailure = NtbSendFailure.PARTIAL
+            runner.submit { listOf(SessionAction.Write(2, "partial".toByteArray())) }
+            assertTrue(eventually(2000) { runner.linkLost }, "短写后应立即结束链路")
+            assertNotNull(runner.failure, "链路失败必须让上层可观测，不能只设置 linkLost")
+            assertEquals(before + 1, peer.sendAttempts.size, "已经部分写出的 NTB 不得整块重试")
+            assertTrue(runner.awaitTermination(2000))
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test fun permanentUsbOutFailureUsesOneReclaimThenEndsAndWakesRunner() {
+        val logic = Logic { }
+        val peer = Peer()
+        val logs = Collections.synchronizedList(mutableListOf<String>())
+        val runner = UsbSocketRunner(
+            logic,
+            {},
+            peer,
+            car,
+            UsbSocketRunner.Options(
+                startupGraceMillis = 0,
+                maxConsecutiveUsbSendErrors = 3,
+                minSendErrorDurationMillis = 0,
+                log = { logs += it },
+            ),
+        )
+        runner.start()
+        assertTrue(logic.listening.await(2, TimeUnit.SECONDS))
+        peer.connect()
+        assertTrue(logic.connected.await(2, TimeUnit.SECONDS))
+        try {
+            peer.configuredSendFailure = NtbSendFailure.RETRYABLE
+            runner.submit { listOf(SessionAction.Write(2, "stalled".toByteArray())) }
+            assertTrue(eventually(3000) { runner.linkLost }, "永久 OUT 失败不能无限重试")
+            assertNotNull(runner.failure, "永久 OUT 失败必须让上层可观测")
+            assertEquals(1, peer.reclaimCalls, "IN/OUT 失败共享一次 reclaim 闸门")
+            assertTrue(peer.sendAttempts.size >= 3)
+            assertTrue(runner.awaitTermination(2000), "链路失败应唤醒并结束协议线程")
+            assertTrue(logs.any { it == "incident:transport_send_stall" })
+        } finally {
+            runner.close()
+        }
+    }
+
     @Test fun partialSessionWriteIsRetainedUntilTcpWindowReopens() {
         val logic = Logic { }
         val peer = Peer()
         val runner = start(logic, peer)
         val expected = ByteArray(100_000) { (it * 7).toByte() }
         try {
-            runner.submit { listOf(SessionAction.Write(1, expected)) }
+            runner.submit { listOf(SessionAction.Write(2, expected)) }
             assertTrue(
                 eventually(5000) {
                     peer.tcpPayloadsFromCar.sumOf { it.size } >= expected.size

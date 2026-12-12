@@ -26,6 +26,14 @@ interface NtbPort {
     fun send(buffer: ByteArray, length: Int, timeoutMs: Int): Boolean
 }
 
+/** 出向 USB 传输失败的种类。 */
+enum class NtbSendFailure {
+    /** 没有证据表明端点消费了这一块，可以在有界策略内重试。 */
+    RETRYABLE,
+    /** 端点消费了前缀但未完成整块，重发整块会损坏 NTB。 */
+    PARTIAL,
+}
+
 /**
  * 能说清「上一次读为什么失败」的 [NtbPort]（可选）。
  *
@@ -34,6 +42,10 @@ interface NtbPort {
 interface NtbPortError {
     /** 上一次读失败的原因；没有失败时为 null。 */
     val lastError: String?
+
+    /** 上一次发失败的种类；成功或尚未发送时为 null。 */
+    val lastSendFailure: NtbSendFailure?
+        get() = null
 
     /**
      * 把 USB 接口重新抢回来。链路还在、但接口被别的进程抢走时（车机上装了系统级投屏应用时会这样）调用。
@@ -402,7 +414,14 @@ class NcmDataPath(
             Ntb16.frameInPlace(buffer, layout, frameLength, sequence.getAndIncrement(), port.zlpPacketSize)
             port.send(buffer, block, timing.sendTimeoutMs)
         }
-        if (!sent) usbSendFailures.incrementAndGet()
+        if (!sent) {
+            usbSendFailures.incrementAndGet()
+            if ((port as? NtbPortError)?.lastSendFailure == NtbSendFailure.PARTIAL) {
+                // bulk-OUT 已经消费了 NTB 的一部分，不能重发整块；继续收发会把后续
+                // 字节接在损坏的 NTB 后面，所以把这条链路交给上层的有界恢复策略。
+                linkDown(LinkDown.USB_LINK_LOST)
+            }
+        }
         return sent
     }
 
