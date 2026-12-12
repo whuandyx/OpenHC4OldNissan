@@ -233,18 +233,28 @@ class AudioPlayer(
     val progressAgeMillis: Long?
         get() {
             val at = maxOf(lastWriteAtMillis, lastPlayedAtMillis)
-            if (at <= 0L) return null
-            return (SystemClock.elapsedRealtime() - at).coerceAtLeast(0L)
+            return ageMillis(at)
         }
+
+    /** 距最近一次 AudioTrack.write 写入正数帧；用于区分写入仍成功但播放头冻结。 */
+    val writeAgeMillis: Long? get() = ageMillis(lastWriteAtMillis)
+
+    /** 距最近一次观察到 AudioTrack 播放头前进；尚未前进时为 null。 */
+    val playbackHeadAgeMillis: Long? get() = ageMillis(lastPlayedAtMillis)
 
     /** 最近一次本地播放器错误，供诊断快照使用。 */
     val lastError: String? get() = errorSnapshot
 
-    /** 16 位 PCM 输出的绝对值峰值；没有输出样本时为 null。 */
+    /** 解码/输入 PCM（可选 smoother 前）的绝对值峰值；不是扬声器实际输出，没样本时为 null。 */
     val pcmPeak: Int? get() = pcmPeakSnapshot
 
-    /** 16 位 PCM 输出中达到满幅的样本数。 */
+    /** 解码/输入 PCM（可选 smoother 前）中达到满幅的样本数。 */
     val clippedSamples: Long get() = clippedSamplesSnapshot
+
+    private fun ageMillis(at: Long): Long? {
+        if (at <= 0L) return null
+        return (SystemClock.elapsedRealtime() - at).coerceAtLeast(0L)
+    }
 
     /** 已确认 fatal、播放线程不会再消费输入。只由 fatal 路径置 true。 */
     val isDead: Boolean get() = dead

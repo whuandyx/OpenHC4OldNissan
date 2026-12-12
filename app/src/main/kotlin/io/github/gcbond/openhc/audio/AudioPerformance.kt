@@ -25,10 +25,14 @@ data class AudioLanePerformance(
     val progressAgeMillis: Long? = null,
     /** 最近一次本地播放器错误；不包含音频内容或身份信息。 */
     val lastError: String? = null,
-    /** 16 位 PCM 输出样本绝对值峰值；没有 PCM 输出时为 null。 */
+    /** 解码/输入 PCM（可选 smoother 前）的绝对值峰值，不代表扬声器实际输出。 */
     val pcmPeak: Int? = null,
-    /** 16 位 PCM 输出中恰好达到满幅的样本数。 */
+    /** 16 位 PCM 输入中恰好达到满幅的样本数。 */
     val clippedSamples: Long = 0,
+    /** 距最近一次 AudioTrack.write 写入正数帧。 */
+    val writeAgeMillis: Long? = null,
+    /** 距最近一次观察到 AudioTrack 播放头前进。 */
+    val playbackHeadAgeMillis: Long? = null,
 )
 
 data class AudioPerformance(

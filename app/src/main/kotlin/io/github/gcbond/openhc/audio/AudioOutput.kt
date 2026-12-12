@@ -67,7 +67,10 @@ internal class AudioOutput(
     /** fatal 播放器替换次数和冷却状态，按一路保留，避免坏 HAL 触发无界重建。 */
     private val recoveryStates = HashMap<StreamKey, AudioRecoveryState>()
     /** 旧播放器还没在自己的线程完成 native 释放时，禁止并发建新播放器。 */
-    private val pendingReleases = HashMap<StreamKey, AudioPlayer>()
+    private val releaseGate = AudioReleaseGate<StreamKey, Stream>(
+        requestClose = { it.finish() },
+        isReleased = { it.player.isReleased },
+    )
     private val recoveryLogAt = HashMap<StreamKey, Long>()
     private val recoveryExhaustedSignals = HashSet<StreamKey>()
 
@@ -149,7 +152,7 @@ internal class AudioOutput(
                 player.close()
             }
             // close() 只发停止请求；资源仍由 AudioPlayer 自己的 owner thread 释放。
-            // 替换、RESETUP 和格式切换把尚未完成的对象放进 pendingReleases，由后续新包轮询 isReleased，
+            // 替换、RESETUP 和格式切换把尚未完成的对象放进 release gate，由后续新包轮询 isReleased，
             // 不在协议线程上 join native 播放线程。
         }
 
@@ -268,6 +271,8 @@ internal class AudioOutput(
                         "input_age_ms=${target.inputAgeMillis ?: "na"} " +
                         "queue_ms=${target.queuedMillis} written_frames=${target.writtenFrames} " +
                         "played_frames=${target.playedFrames} progress_age_ms=${target.progressAgeMillis ?: "na"} " +
+                        "write_age_ms=${target.writeAgeMillis ?: "na"} " +
+                        "playback_head_age_ms=${target.playbackHeadAgeMillis ?: "na"} " +
                         "error=${target.lastError ?: "none"} pcm_peak=${target.pcmPeak ?: "na"} " +
                         "clipped_samples=${target.clippedSamples}",
                 )
@@ -297,7 +302,7 @@ internal class AudioOutput(
             streams.values.toList().also {
                 streams.clear()
                 recoveryStates.clear()
-                pendingReleases.clear()
+                releaseGate.clear()
                 recoveryLogAt.clear()
                 recoveryExhaustedSignals.clear()
             }
@@ -331,6 +336,8 @@ internal class AudioOutput(
                     lastError = player.lastError,
                     pcmPeak = player.pcmPeak,
                     clippedSamples = player.clippedSamples,
+                    writeAgeMillis = player.writeAgeMillis,
+                    playbackHeadAgeMillis = player.playbackHeadAgeMillis,
                 )
             }, playbackFailures.get(),
         ))
@@ -474,16 +481,12 @@ internal class AudioOutput(
             return null
         }
 
-        pendingReleases[key]?.let { pending ->
-            when (AudioReleaseGatePolicy.beforeCreate(pending = true, released = pending.isReleased)) {
-                AudioReleaseGateDecision.WAIT -> {
-                    logRecoveryLocked(key, "等待旧播放器 owner thread 释放 native 资源", now)
-                    return null
-                }
-                AudioReleaseGateDecision.READY -> {
-                    pendingReleases.remove(key)
-                }
+        when (releaseGate.beforeCreate(key)) {
+            AudioReleaseGateDecision.WAIT -> {
+                logRecoveryLocked(key, "等待旧播放器 owner thread 释放 native 资源", now)
+                return null
             }
+            AudioReleaseGateDecision.READY -> Unit
         }
 
         recoveryStates[key]?.let { state ->
@@ -536,8 +539,8 @@ internal class AudioOutput(
      */
     private fun retireLocked(stream: Stream, stale: MutableList<Stream>) {
         if (streams[stream.key] !== stream) return
+        if (!releaseGate.register(stream.key, stream)) return
         streams.remove(stream.key)
-        pendingReleases[stream.key] = stream.player
         stale += stream
     }
 
@@ -546,18 +549,17 @@ internal class AudioOutput(
      * 若 close 后仍未释放，保留同一个播放器，后续新包通过 [isReleased] 再次检查。
      */
     private fun finishStale(stream: Stream) {
-        stream.finish()
+        releaseGate.requestClose(stream.key, stream)
         synchronized(lock) {
-            if (pendingReleases[stream.key] === stream.player) {
-                if (AudioReleaseGatePolicy.shouldKeepPending(stream.player.isReleased)) {
+            when (releaseGate.beforeCreate(stream.key)) {
+                AudioReleaseGateDecision.WAIT -> {
                     logRecoveryLocked(
                         stream.key,
                         "旧播放器仍在收尾，暂不建替代播放器",
                         SystemClock.elapsedRealtime(),
                     )
-                } else {
-                    pendingReleases.remove(stream.key)
                 }
+                AudioReleaseGateDecision.READY -> Unit
             }
         }
     }

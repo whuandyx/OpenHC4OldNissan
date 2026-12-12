@@ -70,23 +70,52 @@ class AudioRecoveryPolicyTest {
             AudioRecoveryPolicy.retainsFormat(48_000, 2, "PCM_16", 44_100, 2, "PCM_16"),
         )
     }
-    @Test fun unreleasedOldPlayerGatesResetupAndFormatReplacement() {
-        assertEquals(
-            AudioReleaseGateDecision.WAIT,
-            AudioReleaseGatePolicy.beforeCreate(pending = true, released = false),
+    @Test fun resetupAndFormatReplacementWaitForTheSameOwnerRelease() {
+        data class Key(val dataSession: String, val lane: Int)
+        class FakeOwner {
+            var closeRequests = 0
+            var released = false
+        }
+
+        val old = FakeOwner()
+        val key = Key("session-1", 7)
+        val gate = AudioReleaseGate<Key, FakeOwner>(
+            requestClose = { it.closeRequests++ },
+            isReleased = { it.released },
         )
-        assertEquals(
-            AudioReleaseGateDecision.READY,
-            AudioReleaseGatePolicy.beforeCreate(pending = true, released = true),
-        )
+        assertEquals(true, gate.register(key, old))
+        // close is a request only; the owner remains unreleased until its own thread finishes.
+        assertEquals(true, gate.requestClose(key, old))
+        assertEquals(true, gate.requestClose(key, old))
+        assertEquals(1, old.closeRequests)
+        assertEquals(AudioReleaseGateDecision.WAIT, gate.beforeCreate(key))
+
+        // A RESETUP or format change reuses this same session/lane key.
+        val replacement = FakeOwner()
+        assertEquals(false, gate.register(key, replacement))
+        old.released = true
+        assertEquals(AudioReleaseGateDecision.READY, gate.beforeCreate(key))
+        assertEquals(0, gate.pendingCount())
+        assertEquals(true, gate.register(key, replacement))
+        assertEquals(AudioReleaseGateDecision.WAIT, gate.beforeCreate(key))
     }
 
-    @Test fun alreadyReleasedOldPlayerCanBeRemovedFromTheGate() {
-        assertEquals(false, AudioReleaseGatePolicy.shouldKeepPending(released = true))
-        assertEquals(true, AudioReleaseGatePolicy.shouldKeepPending(released = false))
-        assertEquals(
-            AudioReleaseGateDecision.READY,
-            AudioReleaseGatePolicy.beforeCreate(pending = false, released = false),
+    @Test fun gateCleanupDoesNotWaitForAnUnreleasedOwner() {
+        class FakeOwner {
+            var closeRequests = 0
+            var released = false
+        }
+
+        val owner = FakeOwner()
+        val gate = AudioReleaseGate<String, FakeOwner>(
+            requestClose = { it.closeRequests++ },
+            isReleased = { it.released },
         )
+        assertEquals(true, gate.register("session", owner))
+        assertEquals(true, gate.requestClose("session", owner))
+        gate.clear()
+        assertEquals(0, gate.pendingCount())
+        assertEquals(1, owner.closeRequests)
+        assertEquals(false, owner.released)
     }
 }
