@@ -38,7 +38,8 @@ object DiagnosticLog {
                 "appVersion" to BuildConfig.VERSION_NAME, "versionCode" to BuildConfig.VERSION_CODE.toString(),
                 "sdk" to Build.VERSION.SDK_INT.toString(), "manufacturer" to Build.MANUFACTURER,
                 "model" to Build.MODEL, "display" to Build.DISPLAY,
-            ), collect = collector::collect, automaticCaptureEnabled = { enabled })
+            ), elapsed = android.os.SystemClock::elapsedRealtime,
+                collect = collector::collect, automaticCaptureEnabled = { enabled })
         } catch (e: Exception) { Log.w(TAG, "诊断初始化失败：${e.javaClass.simpleName}") }
     }
     fun setEnabled(value: Boolean) { enabled = value; if (value) ensureRecorder() }
