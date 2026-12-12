@@ -549,7 +549,10 @@ internal class AudioOutput(
      * 若 close 后仍未释放，保留同一个播放器，后续新包通过 [isReleased] 再次检查。
      */
     private fun finishStale(stream: Stream) {
-        releaseGate.requestClose(stream.key, stream)
+        // close() can clear the gate while this packet's finally block is still pending. In
+        // that race the old stream is no longer owned by the table, so close it directly; the
+        // operation is idempotent and still never waits for its playback thread.
+        if (!releaseGate.requestClose(stream.key, stream)) stream.finish()
         synchronized(lock) {
             when (releaseGate.beforeCreate(stream.key)) {
                 AudioReleaseGateDecision.WAIT -> {
