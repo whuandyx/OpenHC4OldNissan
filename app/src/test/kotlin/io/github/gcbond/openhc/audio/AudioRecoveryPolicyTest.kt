@@ -118,4 +118,21 @@ class AudioRecoveryPolicyTest {
         assertEquals(1, owner.closeRequests)
         assertEquals(false, owner.released)
     }
+    @Test fun closeCallbackDoesNotHoldGateLockOrBlockConcurrentCleanup() {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val finish = java.util.concurrent.CountDownLatch(1)
+        val checked = java.util.concurrent.CountDownLatch(1)
+        val owner = Any()
+        val gate = AudioReleaseGate<String, Any>(requestClose = {
+            entered.countDown(); finish.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        }, isReleased = { false })
+        gate.register("stream", owner)
+        val closer = Thread { gate.requestClose("stream", owner) }.apply { isDaemon = true; start() }
+        assertEquals(true, entered.await(1, java.util.concurrent.TimeUnit.SECONDS))
+        val cleanup = Thread { gate.beforeCreate("stream"); gate.clear(); checked.countDown() }.apply { isDaemon = true; start() }
+        try { assertEquals(true, checked.await(1, java.util.concurrent.TimeUnit.SECONDS)) }
+        finally { finish.countDown(); closer.join(1000); cleanup.join(1000) }
+        assertEquals(0, gate.pendingCount())
+    }
+
 }
