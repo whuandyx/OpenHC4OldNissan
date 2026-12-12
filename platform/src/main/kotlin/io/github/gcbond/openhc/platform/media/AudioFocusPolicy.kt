@@ -381,6 +381,7 @@ class AudioFocusPolicy(private val systemDucks: Boolean) {
         slot.state = State.HELD
         slot.gain = gain
         slot.requestedAt = nowMillis
+        slot.soundStoppedAt = null
         // 之前（例如手机「全部放弃」时这一路还空着）留下的放弃时间不算这次申请的。
         slot.phoneAbandonedAt = null
         out += Command.Request(slot.usage, gain)
@@ -400,6 +401,7 @@ class AudioFocusPolicy(private val systemDucks: Boolean) {
             out += Command.Abandon(slot.usage)
             slot.state = State.IDLE
             slot.gain = null
+            slot.soundStoppedAt = null
             slot.phoneAbandonedAt = null
             slot.clearSelf()
             setLevel(slot, Level.NORMAL, out)

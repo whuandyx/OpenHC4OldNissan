@@ -19,6 +19,22 @@ internal class PcmTransitionSmoother(sampleRate: Int, private val channels: Int,
         position = 0
     }
 
+    /** 从最近提交的采样淡出到零；后续短静音块保持零。输出仍是原来的帧数。 */
+    fun silence(data: ByteArray) {
+        require(data.size % (channels * 2) == 0)
+        data.fill(0)
+        val count = minOf(data.size / (channels * 2), frames)
+        for (frame in 0 until count) for (channel in 0 until channels) {
+            val value = (previous[channel].toLong() * (frames - frame - 1) / frames).toInt()
+            val at = (frame * channels + channel) * 2
+            data[at] = value.toByte()
+            data[at + 1] = (value shr 8).toByte()
+        }
+        previous.fill(0)
+        anchor.fill(0)
+        position = frames
+    }
+
     fun process(data: ByteArray, offset: Int, length: Int) {
         require(offset >= 0 && length >= 0 && offset <= data.size - length)
         val frameBytes = channels * 2

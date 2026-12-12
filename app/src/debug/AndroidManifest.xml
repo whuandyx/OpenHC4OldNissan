@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application>
+        <activity android:name=".demo.AudioContinuityCheckActivity" android:exported="true"
+            android:label="音频连续输出自检（调试）" />
+        <activity android:name=".demo.NissanKeysStressActivity" android:exported="true"
+            android:label="方向盘监听诊断（调试）" />
         <!--
             仅调试构建：投屏画面与触控的演示。不连手机，播放运行时现生成的合成码流，
             用来在车机上检查解码、显示比例、全屏和触摸换算。不放桌面图标（车机桌面上多一个图标碍事），需要时用 adb 打开：

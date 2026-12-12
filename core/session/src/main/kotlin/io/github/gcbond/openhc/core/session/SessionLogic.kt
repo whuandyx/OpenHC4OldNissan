@@ -4,7 +4,9 @@ package io.github.gcbond.openhc.core.session
  * 不做 I/O 的会话逻辑：收到 I/O 结果就调对应方法，按返回的 [SessionOutput] 依次执行动作。
  * [ReceiverSession] 是正式实现；[SocketRunner] 只认这个接口，方便单独测试执行器。
  *
- * 所有方法都要在同一个线程上串行调用（不是线程安全的）。时间一律是单调时钟毫秒。
+ * 本接口所有方法都要在同一个线程上串行调用（不是线程安全的）。
+ * 可选 [VideoWorkSession] 可将隔离的视频工作交给独立线程，prepare/complete 仍回本线程；不能并发调用 onData。
+ * 时间一律是单调时钟毫秒。
  * 会话结束（输出过 [SessionEvent.Ended]）之后，所有方法都返回空列表。
  */
 interface SessionLogic {

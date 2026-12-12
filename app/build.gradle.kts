@@ -105,7 +105,7 @@ android {
         debug {
             // 此调试版在 Android 4 上请求 SuperSU；正式版默认不启用 root。
             buildConfigField("boolean", "ROOT_USB_FALLBACK", "true")
-            versionNameSuffix = "-root-usb10"
+            versionNameSuffix = "-nissan-fix5-debug"
         }
         release {
             buildConfigField("boolean", "ROOT_USB_FALLBACK", "false")
@@ -120,7 +120,7 @@ android {
             isDebuggable = false
             isJniDebuggable = false
             buildConfigField("boolean", "ROOT_USB_FALLBACK", "true")
-            versionNameSuffix = "-nissan-stable4"
+            versionNameSuffix = "-nissan-audio12"
             // 沿用当前已安装包的签名以覆盖升级，保留应用数据和配对；不代表启用调试。
             signingConfig = signingConfigs.getByName("debug")
         }

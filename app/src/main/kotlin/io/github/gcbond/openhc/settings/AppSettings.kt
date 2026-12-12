@@ -105,10 +105,32 @@ class AppSettings(context: Context) {
      * carInfo 里的端口来连车机。新进程如果换端口，手机连不上就只能干等。
      * 发 carInfo 之前记下端口，正常收尾（收到手机连接、或用户停止、或连接彻底结束）时清零。
      */
+    /** 只记比较结论，不输出 boot_id、车机身份或配对密钥。 */
+    fun pendingControlDiagnostic(): String {
+        val port = prefs.getInt(KEY_PENDING_PORT, 0)
+        val saved = prefs.getString(KEY_PENDING_BOOT, null)
+        val boot = io.github.gcbond.openhc.connection.CurrentBootIdentity.value
+        val allowed = io.github.gcbond.openhc.connection.PendingControlPolicy.canResume(port, saved, boot)
+        return "保存控制端口=$port，启动标识可读=${boot != null}，记录含启动标识=${saved != null}，" +
+            "同次启动=${boot != null && boot == saved}，允许复用=$allowed"
+    }
+
     var pendingControlPort: Int
-        get() = prefs.getInt(KEY_PENDING_PORT, 0)
-        set(value) = prefs.edit {
-            if (value <= 0) remove(KEY_PENDING_PORT) else putInt(KEY_PENDING_PORT, value)
+        get() {
+            val port = prefs.getInt(KEY_PENDING_PORT, 0)
+            return if (io.github.gcbond.openhc.connection.PendingControlPolicy.canResume(
+                port, prefs.getString(KEY_PENDING_BOOT, null), io.github.gcbond.openhc.connection.CurrentBootIdentity.value,
+            )) port else 0
+        }
+        set(value) = prefs.edit(commit = true) {
+            if (value !in 1..65535) {
+                remove(KEY_PENDING_PORT)
+                remove(KEY_PENDING_BOOT)
+            } else {
+                putInt(KEY_PENDING_PORT, value)
+                val boot = io.github.gcbond.openhc.connection.CurrentBootIdentity.value
+                if (boot != null) putString(KEY_PENDING_BOOT, boot) else remove(KEY_PENDING_BOOT)
+            }
         }
 
     private companion object {
@@ -118,6 +140,7 @@ class AppSettings(context: Context) {
         const val FILE = "openhc-settings"
         const val KEY_PROCESS_RUNNING = "process_running"
         const val KEY_PENDING_PORT = "pending_control_port"
+        const val KEY_PENDING_BOOT = "pending_control_boot"
         const val KEY_FPS = "fps"
         const val KEY_RESOLUTION_SCALE = "resolution_scale_percent"
         const val KEY_UI_SCALE = "ui_scale_percent"

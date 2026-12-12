@@ -77,7 +77,7 @@ import kotlin.concurrent.thread
  * 2. 起前台服务；用 [SocketRunner] 跑 [ReceiverSession]：控制监听绑通配地址，只接受连到车机 IP 的连接；
  * 3. 收到 ControlListening(端口) 后，用 nearby 按这个端口和配置里同一个蓝牙地址生成 carInfo，开 [WiredSession] 等手机
  *    （监听事先绑在通配地址上，网卡就绪时不用再绑）；
- * 4. 收到 VideoNegotiated 时在协议线程上建 [VideoDecoder] 接到会话的视频回调，之后每帧同步送进解码器；
+ * 4. 收到 VideoNegotiated 时在协议线程上建 [VideoDecoder]；后续视频回调在协议线程或独立视频解包线程送入解码器队列；
  * 5. 会话事件、有线状态映射成 [ConnectionSignal]，归并成 [state] 给界面。
  *
  * 收尾（不管哪头先结束，都要带走另一头）：执行器 close（趁链路还在发 TEARDOWN、关全部连接）→ 解码器 close →
@@ -458,6 +458,7 @@ class ConnectionController(context: Context) {
         val clarity = ClarityPreferences(app).clarity
         // 上次发出去的 carInfo 还没收尾（进程被杀过）：必须复用那个端口，手机是拿它来连的，换端口连不上。
         val resumePort = settings.pendingControlPort
+        DiagLog.i(TAG, "控制端口策略：${settings.pendingControlDiagnostic()}；开机已过 ${android.os.SystemClock.elapsedRealtime()}ms")
         val port = if (resumePort > 0) {
             DiagLog.i(TAG, "接管上次没完成的连接：复用控制端口 $resumePort（手机可能已经切成 USB 网卡）")
             resumePort
@@ -580,7 +581,8 @@ class ConnectionController(context: Context) {
          * 由它自己从 USB 网卡读帧、跑 TCP、把数据交给 [session]。
          * 无线连接和 TUN 模式都是 null，走 [runner]。
          */
-        var usbRunner: UsbSocketRunner? = null
+        @Volatile var usbRunner: UsbSocketRunner? = null
+        val usbRunnerLifecycle = UsbRunnerLifecycle<UsbSocketRunner>()
 
         /**
          * 这次连接的有线部分走用户态协议栈。
@@ -685,7 +687,7 @@ class ConnectionController(context: Context) {
         }
         when (event) {
             is SessionEvent.AuthStarted -> current.authMode = event.mode
-            // 在协议线程上同步建好解码器：之后的帧也在这个线程上送，保证第一帧到时解码器已经接上。
+            // 在协议线程上同步建好解码器，再接收视频任务，保证第一帧到时解码器已经接上。
             is SessionEvent.VideoNegotiated -> prepareDecoder(current, event.video)
             // 结束原因按发生的先后记，不等调度线程排到。
             is SessionEvent.Ended -> current.causes.onSessionEnded(event.reason)
@@ -789,19 +791,27 @@ class ConnectionController(context: Context) {
 
             // 用户态协议栈模式：网卡就绪时把链路接给 UsbSocketRunner，由它自己收发帧。
             override fun onUsbLinkReady(network: WiredNetwork, link: NtbPort) {
-                val usbRunner = UsbSocketRunner(
-                    current.session,
-                    { event -> onProtocolEvent(current, event) },
-                    link,
-                    CAR_ADDRESS.address,
-                    UsbSocketRunner.Options(
-                        threadName = "OpenHC-UsbStack-${current.id}",
-                        log = { DiagLog.i(TAG_SESSION, "[${current.id}] 用户态栈: $it") },
-                    ),
+                val started = current.usbRunnerLifecycle.start(
+                    eligible = { current === attempt && !current.tearingDown && !current.finished },
+                    create = {
+                        UsbSocketRunner(
+                            current.session,
+                            { event -> onProtocolEvent(current, event) },
+                            link,
+                            CAR_ADDRESS.address,
+                            UsbSocketRunner.Options(
+                                threadName = "OpenHC-UsbStack-${current.id}",
+                                log = { DiagLog.i(TAG_SESSION, "[${current.id}] 用户态栈: $it") },
+                            ),
+                        )
+                    },
+                    launch = { usbRunner ->
+                        current.usbRunner = usbRunner
+                        usbRunner.start()
+                    },
                 )
-                current.usbRunner = usbRunner
-                usbRunner.start()
-                DiagLog.i(TAG, "用户态协议栈已启动，开始处理手机连接")
+                if (started) DiagLog.i(TAG, "用户态协议栈已启动，开始处理手机连接")
+                else DiagLog.i(TAG, "忽略旧会话、收尾中或重复的 USB 就绪回调")
             }
         })
         current.wired = wired
@@ -874,7 +884,12 @@ class ConnectionController(context: Context) {
     private fun awaitRunnerTermination(current: Attempt, sliceMillis: Long): Boolean {
         if (!current.userStackMode) return current.runner.awaitTermination(sliceMillis)
         // usbRunner 是手机切成 USB 网卡之后才建的；在那之前一直等（除非这次连接已经在收尾）。
-        val runner = current.usbRunner ?: return current.tearingDown || current.finished
+        val runner = current.usbRunner ?: run {
+            if (current.tearingDown || current.finished) return true
+            // 网卡切换前没有可 join 的线程，仍须等待一个检查周期，避免监视线程空转占满 CPU。
+            Thread.sleep(minOf(sliceMillis, 250L))
+            return current.tearingDown || current.finished
+        }
         return runner.awaitTermination(sliceMillis)
     }
 
@@ -897,14 +912,14 @@ class ConnectionController(context: Context) {
     /** 按顺序收尾，见类注释。可重复调用。 */
     private fun teardown(current: Attempt) {
         if (current.tearingDown) return
-        current.tearingDown = true
+        val usbRunner = current.usbRunnerLifecycle.stop { current.tearingDown = true }
         // 投屏稳定计时只代表仍在投屏；收尾一开始就取消，不能在资源关闭期间把预算清零。
         if (attempt === current) cancelStableProjectionReset()
         current.inputReady = false
         MediaKeys.gone(current.keys)
         // 1. 协议层：链路还在时 TEARDOWN 才发得出去；会话已经结束时立即返回，否则最多阻塞几秒。
         // 用户态协议栈模式下真正在跑协议的是 usbRunner，要关它；runner 从未启动，close 会立即返回。
-        current.usbRunner?.close()
+        usbRunner?.close()
         current.runner.close()
         val executorStillRunning = if (current.userStackMode) {
             current.usbRunner?.isTerminated == false

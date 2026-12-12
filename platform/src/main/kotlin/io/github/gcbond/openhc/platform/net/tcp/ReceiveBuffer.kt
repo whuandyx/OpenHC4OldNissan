@@ -86,7 +86,15 @@ class ReceiveBuffer(
         val fresh = length - skip
         val freshSeq = seq + skip
 
-        // 缓存不够就先丢掉这一段，让对端重传（比让缓冲无限增长安全）。
+        // 乱序段占满缓存时，必须给补洞段让位。否则连补洞重传也一直被拒绝，
+        // ACK 永远不能前进，单条 TCP 会永久断流。远端乱序段尚未累计确认，可安全等待重传。
+        if (freshSeq == known && fresh <= capacity) {
+            while (bufferedBytes() + fresh > capacity && segments.isNotEmpty()) {
+                segments.removeAt(segments.lastIndex)
+                overflowed = true
+            }
+        }
+        // 其他超限段继续等待重传，保持缓存有界。
         if (bufferedBytes() + fresh > capacity) {
             overflowed = true
             return 0

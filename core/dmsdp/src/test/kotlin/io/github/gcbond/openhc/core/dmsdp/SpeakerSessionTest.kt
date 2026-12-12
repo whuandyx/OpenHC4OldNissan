@@ -95,6 +95,113 @@ class SpeakerSessionTest {
 
     private fun text(send: DmsdpOutput): String = String(phone.openControlFrame(assertIs<DmsdpAction.Send>(send).bytes))
 
+    private fun resetup(sessionId: String? = "77", cseq: String = "10", simple: String? = null,
+        parameters: String? = null): ByteArray {
+        val body = "msdp_trigger_method: RESETUP\r\n"
+        return phone.encryptedText(buildString {
+            append("SET_PARAMETER * DMSDP/1.0\r\nCSeq: $cseq\r\nServiceID: speaker1\r\nServiceType: 3\r\n")
+            sessionId?.let { append("DataSessionID: $it\r\n") }
+            simple?.let { append("Simple: $it\r\n") }
+            parameters?.let { append("ParaAudio: $it\r\n") }
+            append("Content-Length: ${body.length}\r\n\r\n$body")
+        })
+    }
+
+    @Test fun resetupAfterPeerClosesAudioReopensOnlyAudioAndParsesFreshPackets() {
+        val audio = AudioRecorder()
+        val session = toSetupSent(audio, DmsdpConfig.Speaker(codec = AudioCodec.PCM))
+        session.onConnected(DmsdpChannel.AUDIO, 1300)
+        val (wire, expected) = AudioSynthetic.pcmStream(FrameKind.LENGTH32, sealed = true, count = 5)
+        session.feed(DmsdpChannel.AUDIO, wire, 0, wire.size, 1400)
+        session.onClosed(DmsdpChannel.AUDIO, 2000)
+        assertEquals(5, audio.packets.size)
+
+        val restart = session.feed(DmsdpChannel.CONTROL, resetup(), 2100)
+        assertTrue(text(restart.first()).startsWith("DMSDP/1.0 200 OK"))
+        assertEquals(3, restart.size)
+        assertIs<DmsdpAction.CloseAudioTransport>(restart[1])
+        assertEquals(AudioTransport.TCP, assertIs<DmsdpAction.OpenAudioListeners>(restart[2]).transport)
+        assertTrue(audio.events.none { it is AudioEvent.Ended })
+        // 旧 SETUP 的迟到应答不能被算在新会话中。
+        val late = session.feed(DmsdpChannel.CONTROL, phone.encryptedText("DMSDP/1.0 200 OK\r\nCSeq: 2\r\n\r\n"), 2110)
+        assertIs<DmsdpEvent.UnhandledControlMessage>(late.single())
+        val setup = text(session.audioListenersReady(40200, 2150).single())
+        assertTrue("client_port=40200--1" in setup)
+        assertTrue("CSeq: 3\r\n" in setup && "TCP: 1\r\n" in setup)
+        session.onConnected(DmsdpChannel.AUDIO, 2200)
+        session.feed(DmsdpChannel.AUDIO, wire, 0, wire.size, 2300)
+        assertEquals(10, audio.packets.size)
+        expected.forEachIndexed { index, payload -> assertContentEquals(payload, audio.packets[index + 5]) }
+        assertEquals(2, audio.events.filterIsInstance<AudioEvent.FramingDetected>().size)
+    }
+
+    @Test fun repeatedResetupAcknowledgesWithoutClosingTheRebuiltAudioAgain() {
+        val audio = AudioRecorder()
+        val session = toSetupSent(audio)
+        session.feed(DmsdpChannel.CONTROL, resetup(), 2000)
+        val pending = session.feed(DmsdpChannel.CONTROL, resetup(), 2010)
+        assertEquals(1, pending.size)
+        assertTrue(text(pending.single()).startsWith("DMSDP/1.0 200 OK"))
+        session.audioListenersReady(40200, 2050)
+        session.onConnected(DmsdpChannel.AUDIO, 2100)
+        val connected = session.feed(DmsdpChannel.CONTROL, resetup(), 2200)
+        assertEquals(1, connected.size)
+        assertTrue(text(connected.single()).startsWith("DMSDP/1.0 200 OK"))
+        assertEquals(1, audio.events.filterIsInstance<AudioEvent.Requested>().size)
+    }
+
+    @Test fun resetupWithUnknownSessionDoesNotReplaceTheWorkingAudio() {
+        val audio = AudioRecorder()
+        val session = toSetupSent(audio)
+        val result = session.feed(DmsdpChannel.CONTROL,
+            resetup("88", "10", "1", "SampleRate=44100;ChannelNum=1;Format=16;Codec=0"), 2000)
+        assertEquals(1, result.size)
+        assertTrue("DataSessionID: 88\r\n" in text(result.single()))
+        assertEquals(1, audio.events.filterIsInstance<AudioEvent.Requested>().size)
+        val known = session.feed(DmsdpChannel.CONTROL, resetup(cseq = "11"), 2100)
+        assertEquals(3, known.size)
+        assertTrue("DataSessionID: 77\r\n" in text(known.first()))
+    }
+
+    @Test fun resetupWithoutActiveSessionIsAcknowledgedWithoutInventingAStream() {
+        val session = speakerSession()
+        val response = session.feed(DmsdpChannel.CONTROL, resetup(), 1000)
+        assertEquals(1, response.size)
+        assertTrue(text(response.single()).startsWith("DMSDP/1.0 200 OK"))
+    }
+
+    @Test fun invalidResetupDoesNotTearDownExistingAudio() {
+        val session = toSetupSent(AudioRecorder())
+        assertTrue(session.feed(DmsdpChannel.CONTROL, resetup(cseq = "invalid"), 2000).isEmpty())
+        assertTrue(session.feed(DmsdpChannel.CONTROL, resetup(sessionId = "bad-id"), 2010).isEmpty())
+        assertTrue(session.feed(DmsdpChannel.CONTROL, resetup(sessionId = null), 2020).isEmpty())
+        val nonSimple = session.feed(DmsdpChannel.CONTROL, resetup(simple = "0"), 2030)
+        assertEquals(1, nonSimple.size)
+        val valid = session.feed(DmsdpChannel.CONTROL, resetup(cseq = "13"), 2040)
+        assertTrue("DataSessionID: 77\r\n" in text(valid.first()))
+        assertEquals(3, valid.size)
+    }
+
+    @Test fun resetupPreservesUdpTransportInsteadOfSilentlyChangingIt() {
+        val session = toSetupSent(AudioRecorder(), DmsdpConfig.Speaker(transport = AudioTransport.UDP))
+        val result = session.feed(DmsdpChannel.CONTROL, resetup(), 2000)
+        assertEquals(AudioTransport.UDP, result.filterIsInstance<DmsdpAction.OpenAudioListeners>().single().transport)
+        val setup = text(session.audioListenersReady(40200, 2050).single())
+        assertTrue("TCP:" !in setup)
+    }
+
+    @Test fun resetupWhileListenerIsOpeningReplacesItOnceAndWaitsForReady() {
+        val session = speakerSession()
+        session.feed(DmsdpChannel.CONTROL, trigger("OPTIONS"), 1000)
+        val reset = session.feed(DmsdpChannel.CONTROL, resetup(), 1010)
+        assertEquals(3, reset.size)
+        assertTrue(text(reset.first()).startsWith("DMSDP/1.0 200 OK"))
+        assertEquals(1, session.feed(DmsdpChannel.CONTROL, resetup(), 1020).size)
+        val ready = session.audioListenersReady(40100, 1050)
+        assertEquals(1, ready.size)
+        assertTrue(text(ready.single()).startsWith("SETUP"))
+    }
+
     /** 走到 SETUP 已发出（数据端口 40100），返回会话。手机先报设备信息、请求扬声器服务。 */
     private fun toSetupSent(audio: AudioRecorder, speaker: DmsdpConfig.Speaker = DmsdpConfig.Speaker()): DmsdpSession {
         val session = speakerSession(speaker, audio)

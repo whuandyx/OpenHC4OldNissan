@@ -7,6 +7,7 @@ import android.os.Process;
 import android.util.Log;
 import java.io.*;
 import java.util.regex.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 只读 NTDA3 原厂日志中的两个方向盘键；连接断开时关闭本次 logcat 子进程。 */
 public final class RootNissanKeys {
@@ -40,6 +41,9 @@ public final class RootNissanKeys {
     public static void main(String[] args) {
         LocalSocket socket = new LocalSocket();
         java.lang.Process child = null;
+        Thread reader = null;
+        final AtomicBoolean stopping = new AtomicBoolean();
+        final Object outputLock = new Object();
         try {
             if (Process.myUid() != 0 || Build.VERSION.SDK_INT < 16 || Build.VERSION.SDK_INT > 20 ||
                     !"HSAE".equalsIgnoreCase(Build.MANUFACTURER) || !Build.DISPLAY.startsWith("NTDA3"))
@@ -51,21 +55,23 @@ public final class RootNissanKeys {
             final int core = corePid();
             socket.connect(new LocalSocketAddress(marker, LocalSocketAddress.Namespace.ABSTRACT));
             if (socket.getPeerCredentials().getUid() != uid) throw new IOException("unexpected socket peer");
+            socket.setSoTimeout(250);
             final PrintWriter output = new PrintWriter(socket.getOutputStream(), true);
             // Android 4 会按空格拆分过滤规则，不能直接过滤含空格的 "NTDA 180411" 标签。
             // 只读 main 的 INFO 以上，随后在本辅助进程中严格筛选系统 PID、标签和两个键码。
             child = new ProcessBuilder("/system/bin/logcat", "-b", "main", "-v", "threadtime", "*:I")
                     .redirectErrorStream(true).start();
             final java.lang.Process ownedChild = child;
-            final LocalSocket ownedSocket = socket;
-            Thread reader = new Thread(new Runnable() {
+            reader = new Thread(new Runnable() {
                 public void run() {
                     boolean live = false;
                     boolean coreSeen = false;
                     Pattern coreLine = Pattern.compile("^\\S+\\s+\\S+\\s+" + core + "\\s+\\d+\\s+I\\s+NTDA 180411:.*$");
                     try (BufferedReader input = new BufferedReader(new InputStreamReader(ownedChild.getInputStream(), "UTF-8"))) {
                         String line;
-                        while ((line = input.readLine()) != null) {
+                        while (!stopping.get() && (line = input.readLine()) != null) {
+                            synchronized (outputLock) {
+                            if (stopping.get()) break;
                             if (!live) {
                                 if (line.contains(" " + GATE_TAG + ": " + marker)) {
                                     live = true;
@@ -80,9 +86,10 @@ public final class RootNissanKeys {
                             int[] key = parseEvent(line, core);
                             if (key != null) output.println("KEY " + key[0] + " " + key[1]);
                             if (output.checkError()) break;
+                            }
                         }
                     } catch (IOException ignored) { }
-                    finally { try { ownedSocket.close(); } catch (IOException ignored) { } }
+                    finally { stopping.set(true); }
                 }
             }, "NissanKeyLog");
             reader.setDaemon(true);
@@ -90,12 +97,24 @@ public final class RootNissanKeys {
             Log.i(GATE_TAG, marker); // 跳过历史缓冲，只处理本次监听开始后的按键。
             System.out.println("NISSAN_KEYS START uid=" + uid + " corePid=" + core + " logcatStarted=true");
             // 应用关闭 socket 会得到 EOF；本辅助进程不保留后台守护服务。
-            socket.getInputStream().read();
+            InputStream commands = socket.getInputStream();
+            while (!stopping.get()) {
+                try { if (commands.read() < 0) break; }
+                catch (IOException waiting) {
+                    // KitKat LocalSocket 对 EAGAIN 不包装 SocketTimeoutException。
+                    String message = waiting.getMessage();
+                    if (!(waiting instanceof InterruptedIOException) && !"Try again".equals(message) &&
+                            (message == null || !message.contains("Resource temporarily unavailable"))) throw waiting;
+                }
+            }
         } catch (Exception | LinkageError e) {
             System.err.println("NISSAN_KEYS FAILED " + e.getClass().getSimpleName() + ": " + e.getMessage());
         } finally {
-            try { socket.close(); } catch (IOException ignored) { }
+            stopping.set(true);
+            // API19 的 native socket I/O 不容忍并发 close：读线程到此已退出，写线程由锁隔离。
+            synchronized (outputLock) { try { socket.close(); } catch (IOException ignored) { } }
             if (child != null) child.destroy();
+            if (reader != null) try { reader.join(1000); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
         }
         System.out.println("NISSAN_KEYS STOP");
         System.exit(0);

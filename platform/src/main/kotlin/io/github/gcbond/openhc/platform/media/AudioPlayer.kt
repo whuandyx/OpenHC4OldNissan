@@ -144,6 +144,9 @@ class AudioPlayer(
     private var framesWritten = 0L
     private var playing = false
     private var smoother: PcmTransitionSmoother? = null
+    private var continuity: PcmContinuity? = null
+    private var silenceBuffer = ByteArray(0)
+    private var concealedFrames = 0L
     private var started = false
     private var dead = false
     private var decoder: MediaCodec? = null
@@ -155,8 +158,14 @@ class AudioPlayer(
     private var pcm = ByteArray(PCM_SCRATCH)
     private val info = MediaCodec.BufferInfo()
     private var reportedDropped = 0L
+    private var dropReportAt = 0L
     private var appliedVolume = 1f
     private var latencyAt = 0L
+    private val inputFrames = java.util.concurrent.atomic.AtomicLong()
+    private val inputClock = AudioRateWindow()
+    private val outputClock = AudioRateWindow(unsignedHead = true, minimumMillis = 250)
+    @Volatile var clockDiagnostic: String = "音频时钟尚未采样"
+        private set
 
     /** 送进解码器、解出来的帧数：差值就是还在解码器里的。 */
     private var decoderInFrames = 0L
@@ -199,6 +208,7 @@ class AudioPlayer(
         if (closed) return
         val copy = PcmBytes.copyLittleEndian(data, offset, length, format.frameBytes, bigEndian)
         if (copy.isEmpty()) return
+        inputFrames.addAndGet((copy.size / format.frameBytes).toLong())
         queue.offer(copy, copy.size / format.frameBytes)
     }
 
@@ -206,6 +216,7 @@ class AudioPlayer(
     fun queueAac(data: ByteArray, offset: Int, length: Int) {
         check(format.encoding == Encoding.AAC) { "这个播放器不是 AAC 的" }
         if (closed || length <= 0) return
+        inputFrames.addAndGet(AacConfig.SAMPLES_PER_FRAME.toLong())
         queue.offer(data.copyOfRange(offset, offset + length), AacConfig.SAMPLES_PER_FRAME)
     }
 
@@ -300,6 +311,12 @@ class AudioPlayer(
         trackFrameBytes = frameBytes
         framesWritten = 0
         playing = false
+        outputClock.reset()
+        continuity = if (format.encoding == Encoding.PCM_16 && tuning.playbackMode == AudioPlaybackMode.STABLE &&
+            usage in listOf(AudioUsage.MEDIA, AudioUsage.NAVIGATION, AudioUsage.ASSISTANT)) {
+            PcmContinuity(sampleRate, requested / frameBytes)
+        } else null
+        silenceBuffer = continuity?.let { ByteArray(it.chunkFrames * frameBytes) } ?: ByteArray(0)
         latency = null
         applyVolume(true)
         emit(
@@ -312,7 +329,7 @@ class AudioPlayer(
                 capacityFrames = io.github.gcbond.openhc.platform.compat.PlatformCompat.bufferCapacityInFrames(created, frameBytes, requested),
                 lowLatencyRequested = built.lowLatencyRequested,
                 performanceMode = io.github.gcbond.openhc.platform.compat.PlatformCompat.performanceMode(created),
-                attributesNote = built.route,
+                attributesNote = built.route + "；系统音轨 ${created.sampleRate}Hz，设定播放速率 ${created.playbackRate}Hz",
             ),
         )
         return created
@@ -329,6 +346,14 @@ class AudioPlayer(
         val t = track ?: return
         if (!started) return
         val head = t.playbackHeadPosition.toLong() and UINT32
+        val clockMillis = now / 1_000_000
+        val received = inputClock.observe(clockMillis, inputFrames.get())
+        val consumed = if (playing) outputClock.observe(clockMillis, head) else null
+        fun describe(sample: AudioRateWindow.Sample?): String = sample?.let {
+            "${it.framesPerSecond}帧/s（窗口${it.millis}ms，距今${clockMillis - it.atMillis}ms）"
+        } ?: "未知"
+        clockDiagnostic = "接收${describe(received)}，音轨消费${describe(consumed)}，目标${trackRate}Hz，" +
+            "音量$requestedVolume，播放中=$playing，短断供补静音${concealedFrames * 1000 / trackRate}ms"
         // AudioTimestamp / getTimestamp 是 API 19 才有；4.1 上拿不到，硬件那一段记为未知。
         val stamp = if (playing) io.github.gcbond.openhc.platform.compat.PlatformCompat.timestamp(t) else null
         latency = AudioLatency.estimate(
@@ -354,6 +379,10 @@ class AudioPlayer(
     private fun writePcm(data: ByteArray, offset: Int, length: Int) {
         val t = track ?: return
         if (length == 0) return
+        continuity?.let { flow ->
+            writeContinuousPcm(t, flow, data, offset, length)
+            return
+        }
         val beginning = !playing
         val buffered = (queue.bufferedFrames + length / trackFrameBytes) * 1000 / trackRate
         if (!playing) {
@@ -379,6 +408,38 @@ class AudioPlayer(
         result.failure?.let { fatal(it) }
     }
 
+    /** 先预填再 play，避免旧 HAL 空轨启动；短断供不清空、重置播放头。 */
+    private fun writeContinuousPcm(t: AudioTrack, flow: PcmContinuity, data: ByteArray, offset: Int, length: Int) {
+        val padded = flow.realData()
+        if ((!playing && flow.primedFrames == 0) || padded > 0) smoother?.reset()
+        smoother?.process(data, offset, length)
+        var done = 0
+        if (!playing) {
+            val prefix = flow.prefillNeeded(length / trackFrameBytes) * trackFrameBytes
+            val written = writeTrack(t, data, offset, prefix)
+            flow.primed(written / trackFrameBytes)
+            done += written
+            if (dead || closed || !flow.ready) return
+            t.play()
+            playing = true
+            outputClock.reset()
+            val buffered = (queue.bufferedFrames + flow.primedFrames + (length - done) / trackFrameBytes) * 1000 / trackRate
+            if (!started) { started = true; emit(Event.Started(buffered)) }
+            else emit(Event.Resumed(buffered))
+        }
+        if (done < length) writeTrack(t, data, offset + done, length - done)
+    }
+
+    private fun writeTrack(t: AudioTrack, data: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        val result = PcmWriteLoop.write(length, trackFrameBytes, { closed || dead },
+            { done, count -> io.github.gcbond.openhc.platform.compat.PlatformCompat.writeBlocking(t, data, offset + done, count) },
+            { Thread.sleep(5) }, { System.nanoTime() / 1_000_000 })
+        framesWritten += result.bytes / trackFrameBytes
+        result.failure?.let { fatal(it) }
+        return result.bytes
+    }
+
     /** 调用方要的音量变了（或刚建好音轨，[force]）就设到音轨上。 */
     private fun applyVolume(force: Boolean) {
         val t = track ?: return
@@ -398,6 +459,26 @@ class AudioPlayer(
         if (!playing || queue.bufferedFrames > 0) return
         val head = t.playbackHeadPosition.toLong() and UINT32
         val left = (framesWritten - head) and UINT32
+        continuity?.let { flow ->
+            val padding = flow.silenceNeeded(left)
+            if (padding > 0) {
+                // 固定大小 10ms 块；最后一块亦为整块（200ms 预算可整除）。
+                smoother?.silence(silenceBuffer) ?: silenceBuffer.fill(0)
+                val written = writeTrack(t, silenceBuffer, 0, padding * trackFrameBytes) / trackFrameBytes
+                flow.padded(written)
+                concealedFrames += written
+                return
+            }
+            if (!flow.shouldPause(left)) return
+            if (!queue.tryStarveIfStillEmpty()) return
+            // 短静音已把尾部降至零；仅在长时间无数据后暂停，保留播放头与计数，不 flush。
+            t.pause()
+            playing = false
+            outputClock.reset()
+            flow.paused()
+            emit(Event.Starved(queue.starvations))
+            return
+        }
         if (left > trackRate.toLong() * LOW_WATER_MILLIS / 1000) return
         t.pause()
         // 暂停后把音轨里还没播的残量丢掉：不丢的话，重新开始放时这块旧数据会被再送一遍，
@@ -411,6 +492,7 @@ class AudioPlayer(
         // flush 之后播放头归零，之后按 framesWritten 算积压要跟着重来。
         framesWritten = 0
         playing = false
+        outputClock.reset()
         queue.onStarved()
         emit(Event.Starved(queue.starvations))
     }
@@ -418,7 +500,11 @@ class AudioPlayer(
     private fun reportDrops() {
         val dropped = queue.droppedFrames
         if (dropped == reportedDropped) return
+        val now = System.nanoTime() / 1_000_000
+        // 连续突发时只汇总每秒一次，避免在音频线程上逐块同步写诊断文件。
+        if (reportedDropped != 0L && now - dropReportAt < 1000) return
         reportedDropped = dropped
+        dropReportAt = now
         emit(Event.Dropped(dropped, dropped * 1000 / format.sampleRate))
     }
 

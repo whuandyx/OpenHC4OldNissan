@@ -14,6 +14,25 @@ import kotlin.test.assertTrue
 /** 音频焦点状态机：申请与放弃的时机、失去焦点时压低或静音、告诉手机什么、自己的导航不算「被抢」。 */
 class AudioFocusPolicyTest {
 
+    @Test
+    fun newNavigationRequestCannotExpireAtThePreviousPhrasesStopTime() {
+        val policy = AudioFocusPolicy(systemDucks = false)
+        policy.phoneRequested(AudioUsage.NAVIGATION, 0)
+        policy.requestResult(AudioUsage.NAVIGATION, Result.GRANTED, 0)
+        policy.soundStarted(AudioUsage.NAVIGATION, 10)
+        policy.soundStopped(AudioUsage.NAVIGATION, 20)
+        policy.phoneAbandoned(AudioUsage.NAVIGATION, 30)
+        assertEquals(listOf(Command.Abandon(AudioUsage.NAVIGATION)), policy.onTick(520))
+
+        assertEquals(listOf(Command.Request(AudioUsage.NAVIGATION, Gain.TRANSIENT_MAY_DUCK)),
+            policy.phoneRequested(AudioUsage.NAVIGATION, 6000))
+        policy.requestResult(AudioUsage.NAVIGATION, Result.GRANTED, 6000)
+        assertEquals(11000L, policy.nextDeadlineMillis)
+        assertEquals(emptyList(), policy.phoneAbandoned(AudioUsage.NAVIGATION, 6010))
+        assertEquals(emptyList(), policy.onTick(6499))
+        assertEquals(listOf(Command.Abandon(AudioUsage.NAVIGATION)), policy.onTick(6500))
+    }
+
     private val media = AudioUsage.MEDIA
     private val nav = AudioUsage.NAVIGATION
 

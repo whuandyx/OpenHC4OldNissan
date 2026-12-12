@@ -144,6 +144,9 @@ class TcpConnection(
     var listenedPassively: Boolean = false
         private set
 
+    /** 被动连接只允许向上层交付一次；连接对象销毁后标记随之释放。 */
+    internal var acceptedByApplication: Boolean = false
+
     /** 接收缓冲里已收到但还没被取走的字节数，用于计算通告窗口。 */
     fun bufferedForWindow(): Int = receiveBuffer.bufferedBytes()
 

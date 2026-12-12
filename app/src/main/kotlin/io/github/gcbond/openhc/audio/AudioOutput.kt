@@ -100,6 +100,7 @@ internal class AudioOutput(
     private inner class Stream(val key: StreamKey, val usage: AudioUsage) : AudioPlayer.Listener {
         lateinit var player: AudioPlayer
         var packets = 0L
+        var pcmFrames = 0L
         private var sounding = false
         private var finished = false
 
@@ -221,6 +222,7 @@ internal class AudioOutput(
             }
             val stream = streamFor(packet, stale) ?: return
             val target = stream.player
+            if (packet.codec == AudioCodec.PCM) stream.pcmFrames += packet.length / target.format.frameBytes
             when (packet.codec) {
                 AudioCodec.PCM -> target.queuePcm(
                     packet.data, packet.offset, packet.length, packet.byteOrder == PcmByteOrder.BIG_ENDIAN,
@@ -236,7 +238,8 @@ internal class AudioOutput(
                     TAG,
                     "[$attemptId] ${stream.label()}已送进播放器 ${stream.packets} 包（静音 $muted$dup）；${target.latency ?: "延迟还没测到"}；" +
                         "起播压回丢 ${target.startTrimmedMillis}ms，削峰丢 ${target.trimmedMillis}ms（${target.trimmedChunks} 块），" +
-                        "突发超限丢 ${target.droppedMillis}ms，放空 ${target.starvations} 次$underruns",
+                        "突发超限丢 ${target.droppedMillis}ms，放空 ${target.starvations} 次$underruns；${target.clockDiagnostic}；" +
+                        "源序号=${packet.sequence}，RTP时间戳=${packet.timestamp}，包长=${packet.length}B，累计PCM帧=${stream.pcmFrames}",
                 )
             }
         }

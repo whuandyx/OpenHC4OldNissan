@@ -16,6 +16,8 @@ import io.github.gcbond.openhc.core.hisight.HiSightChannel
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.core.hisight.HiSightOutput
 import io.github.gcbond.openhc.core.nearby.NearbySession
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 一次有线投屏连接的会话编排：持有 nearby、auth、dmsdp、hisight 四层的会话对象，负责层与层之间的交接。
@@ -43,7 +45,8 @@ import io.github.gcbond.openhc.core.nearby.NearbySession
  * 投屏控制、视频、回控 → UDP 保活、设备控制连接与监听、业务 20 连接与监听 → 认证连接与监听 → 控制通道与监听，
  * 最后输出 [SessionEvent.Ended]。
  *
- * 不是线程安全的：所有方法在同一个线程上串行调用。视频回调也在这个线程上（[onData] 里）同步执行。
+ * 编排方法必须在同一个协议线程串行调用；[VideoWorkSession] 允许将隔离的视频解包移到独立串行线程，
+ * 此时视频回调在视频线程同步执行，完成和错误仍交回协议线程。不能直接并发调用 [onData]。
  *
  * 无线连接的 WiFi 阶段也用本类：[WirelessReceiverSession] 在车机 WiFi 地址上建一个内嵌实例，控制通道是通道 3、
  * 认证已在蓝牙上做完（见 [ControlLink.wifi]），之后的设备会话和投屏与有线完全相同。
@@ -54,7 +57,7 @@ class ReceiverSession internal constructor(
     private val layers: Layers,
     private val link: ControlLink = ControlLink.wired(config),
     private val ids: IdSource = IdSource(),
-) : SessionLogic {
+) : SessionLogic, VideoWorkSession {
 
     /**
      * @param audio 音频数据会话的出口（[ReceiverConfig.audio] 打开时才用得到），在协议线程上同步回调，
@@ -126,7 +129,7 @@ class ReceiverSession internal constructor(
     private var hisight: HiSightLayer? = null
 
     private var started = false
-    private var ended = false
+    @Volatile private var ended = false
     private var activeLayer = SessionLayer.SESSION
 
     private var authAnswered = false
@@ -152,13 +155,15 @@ class ReceiverSession internal constructor(
     /** SETUP 给出的回控端口，等视频连上后再连；0 表示没有待连的。 */
     private var pendingRemotePort = 0
     private var videoParameters: VideoParameters? = null
-    private var framesDelivered = 0L
+    private val framesDelivered = AtomicLong()
+    private var videoStartedReported = false
 
     /** 这一轮喂视频时交出的帧带的断档情况，喂完各写一条诊断。 */
-    private val videoGaps = ArrayList<VideoGap>()
+    private val videoGaps = ConcurrentLinkedQueue<VideoGap>()
 
     private val sinkAdapter = AccessUnitSink { unit ->
-        framesDelivered++
+        if (ended) return@AccessUnitSink
+        framesDelivered.incrementAndGet()
         unit.gapBefore?.let { videoGaps += it }
         try {
             videoSink.onAccessUnit(unit)
@@ -191,7 +196,7 @@ class ReceiverSession internal constructor(
         }
 
     /** 已经交给视频回调的帧数。 */
-    val videoFrames: Long get() = framesDelivered
+    val videoFrames: Long get() = framesDelivered.get()
 
     override fun start(nowMillis: Long): List<SessionOutput> {
         check(!started) { "start 只能调用一次" }
@@ -796,13 +801,34 @@ class ReceiverSession internal constructor(
 
     private fun feedVideo(data: ByteArray, offset: Int, length: Int, out: Out) {
         val hs = checkNotNull(hisight)
-        val before = framesDelivered
         call(SessionLayer.HISIGHT) { hs.feedVideo(data, offset, length) }
-        for (gap in videoGaps) {
+        reportVideoProgress(out)
+    }
+
+    /** 快照仅在协议线程建立；耗时的拆包不访问端点表、控制输出或 activeLayer。 */
+    override fun prepareVideoWork(id: Int, data: ByteArray, offset: Int, length: Int): VideoWork? {
+        val ep = video ?: return null
+        if (ended || ep.id != id || ep.state != State.OPEN) return null
+        val hs = hisight ?: return null
+        return VideoWork(
+            process = { if (!ended) hs.feedVideo(data, offset, length) },
+            complete = { error -> session { out ->
+                if (video !== ep || ep.state != State.OPEN) return@session
+                if (error != null) call(SessionLayer.HISIGHT) { throw error }
+                reportVideoProgress(out)
+            } },
+        )
+    }
+
+    private fun reportVideoProgress(out: Out) {
+        while (true) {
+            val gap = videoGaps.poll() ?: break
             diag(SessionLayer.HISIGHT, "视频断档：$gap（手机发送端拥塞时会整批丢掉普通帧），从下一帧接上，解码等关键帧", out)
         }
-        videoGaps.clear()
-        if (before == 0L && framesDelivered > 0L) out.add(SessionEvent.VideoStarted(videoParameters))
+        if (!videoStartedReported && framesDelivered.get() > 0L) {
+            videoStartedReported = true
+            out.add(SessionEvent.VideoStarted(videoParameters))
+        }
     }
 
     /**

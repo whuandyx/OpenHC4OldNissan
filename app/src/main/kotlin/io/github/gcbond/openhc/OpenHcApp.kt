@@ -63,6 +63,9 @@ class OpenHcApp : Application() {
         // 日志每行都带版本号：出问题时第一件事是确认跑的是哪个包（常有人拿旧包装上去试）。
         DiagnosticLog.setVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         DiagLog.setVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        // 必须先接落盘出口，否则进程启动标记只在 logcat，U 盘导出的日志会缺失。
+        DiagLog.sink = DiagnosticLog::append
+        DiagLog.enabled = DiagnosticLog.isEnabled()
         // 闪退堆栈也落进诊断日志：车机上普通应用读不到 logcat，不装这个最该看的现场反而拿不到。
         CrashHandler.install("${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
         // 进程启动标记：插线后常被别的应用（喵驾）抢前台，本应用退到后台被杀，什么都来不及记。
@@ -99,6 +102,10 @@ class OpenHcApp : Application() {
             "进程启动（pid $pid）"
         }
         DiagLog.i("OpenHC-App", "$head；机型 ${Build.MANUFACTURER} ${Build.MODEL}，安卓 ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）")
+        val usbCount = try {
+            (getSystemService(android.content.Context.USB_SERVICE) as? android.hardware.usb.UsbManager)?.deviceList?.size?.toString() ?: "不可用"
+        } catch (_: RuntimeException) { "读取失败" }
+        DiagLog.i("OpenHC-App", "启动快照：开机已过 ${android.os.SystemClock.elapsedRealtime()}ms，标准 USB 枚举 $usbCount 个；${settings.pendingControlDiagnostic()}")
         settings.processRunning = true
     }
 

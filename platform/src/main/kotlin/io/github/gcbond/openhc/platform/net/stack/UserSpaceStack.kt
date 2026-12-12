@@ -175,7 +175,13 @@ class UserSpaceStack(
     }
 
     /** 取走一个已经完成握手的入向连接（没有时返回 null）。 */
-    fun acceptTcp(): TcpConnection? = if (acceptQueue.isEmpty()) null else acceptQueue.removeAt(0)
+    fun acceptTcp(): TcpConnection? {
+        if (acceptQueue.isEmpty()) return null
+        val connection = acceptQueue.removeAt(0)
+        connection.acceptedByApplication = true
+        listeners[connection.tuple.localPort]?.pending?.remove(connection)
+        return connection
+    }
 
     /** 取走收到的 UDP 数据报。 */
     fun takeDatagrams(): List<Datagram> {
@@ -333,6 +339,7 @@ class UserSpaceStack(
     /** 连接刚完成握手就交给上层的 accept 队列。 */
     private fun maybeAccept(connection: TcpConnection) {
         if (connection.state != TcpState.ESTABLISHED) return
+        if (connection.acceptedByApplication) return
         if (acceptQueue.contains(connection)) return
         // 只把被动打开（监听侧）的连接交给 accept；主动连接的由调用方自己持有。
         val listener = listeners[connection.tuple.localPort] ?: return

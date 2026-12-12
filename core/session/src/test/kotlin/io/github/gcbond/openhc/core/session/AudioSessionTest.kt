@@ -419,6 +419,35 @@ class AudioSessionTest {
         assertEquals(4, audio.packets.size)
         frames.forEachIndexed { i, frame -> assertContentEquals(frame.second, audio.packets[i]) }
 
+        // 实车序列：手机 RST 关闭音频，再在仍存活的设备控制连接上触发 RESETUP。
+        val oldAudio = listens.getValue(SessionChannel.AUDIO)
+        val resetClosed = run(session.onClosed(oldAudio.acceptId, now + 100))
+        assertTrue(resetClosed.none { it is SessionEvent.Ended })
+        val rebuilt = feed(SessionChannel.DMSDP_CONTROL,
+            PhoneSide.encryptedFrame(PhoneSide.trigger("RESETUP", 23), 0x60))
+        assertTrue("CSeq: 23\r\n" in PhoneSide.openFrame(writes(rebuilt, SessionChannel.DMSDP_CONTROL).single()))
+        val newAudio = listens.getValue(SessionChannel.AUDIO)
+        assertTrue(newAudio.id != oldAudio.id && newAudio.acceptId != oldAudio.acceptId,
+            "旧接受端点已经 CLOSED，必须分配新的监听与 acceptId")
+        assertEquals(setOf(oldAudio.id), rebuilt.filterIsInstance<SessionAction.Close>().map { it.id }.toSet())
+        assertFalse(session.isEnded)
+        val duplicate = feed(SessionChannel.DMSDP_CONTROL,
+            PhoneSide.encryptedFrame(PhoneSide.trigger("RESETUP", 23), 0x61))
+        assertTrue(duplicate.none { it is SessionAction.Listen || it is SessionAction.Close })
+        val secondSetup = run(session.onListening(newAudio.id, newAudio.port, now + 150))
+        assertTrue("client_port=${newAudio.port}--1" in
+            PhoneSide.openFrame(writes(secondSetup, SessionChannel.DMSDP_CONTROL).single()))
+        feed(SessionChannel.DMSDP_CONTROL,
+            PhoneSide.encryptedFrame("DMSDP/1.0 200 OK\r\nCSeq: 3\r\n\r\n", 0x62))
+        run(session.onAccepted(newAudio.acceptId, Synthetic.PHONE_IP, now + 200))
+        // 已关闭旧端点的迟到回调不能影响新的音频连接。
+        assertTrue(session.onClosed(oldAudio.acceptId, now + 210).isEmpty())
+        assertTrue(session.onData(oldAudio.acceptId, wire, 0, wire.size, now + 220).isEmpty())
+        session.onData(newAudio.acceptId, wire, 0, wire.size, now + 230)
+        assertEquals(8, audio.packets.size)
+        frames.forEachIndexed { i, frame -> assertContentEquals(frame.second, audio.packets[i + 4]) }
+        assertFalse(session.isEnded)
+
         // 车机这边失去焦点：经设备控制连接告诉手机（module 4 / type -2，数据是本机设备 ID）。
         val focus = run(session.sendAudioFocus(CarAudioFocus.LOST_TRANSIENT))
         val record = PhoneSide.decrypt(writes(focus, SessionChannel.DMSDP_CONTROL).single().let { it.copyOfRange(3, it.size) })

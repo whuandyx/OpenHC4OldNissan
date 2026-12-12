@@ -165,6 +165,24 @@ class UserSpaceStackTest {
 
     // ---------------------------------------------------------------- 数据收发
 
+    @Test fun acceptedConnectionMustNotBeDeliveredAgainAfterTickOrData() {
+        val stack = newStack()
+        established(stack)
+        stack.onTick(11)
+        assertNull(stack.acceptTcp(), "已交付的连接不能每次 tick 重新 accept、覆盖执行器资源状态")
+        val data = tcpPacket(50000, 8000, 1001, 1001, TcpHeader.FLAG_ACK, byteArrayOf(1))
+        stack.onIpv4Packet(data, 0, data.size, 20)
+        assertNull(stack.acceptTcp())
+    }
+
+    @Test fun acceptingConnectionsFreesTheListenerBacklog() {
+        val stack = UserSpaceStack(carIp, UserSpaceStack.Options(maxBacklog = 1))
+        val first = established(stack, clientPort = 50000)
+        val second = established(stack, clientPort = 50001)
+        assertEquals(50000, first.tuple.remotePort)
+        assertEquals(50001, second.tuple.remotePort)
+    }
+
     /** 把栈推进到有一条已建立的连接，返回它。 */
     private fun established(stack: UserSpaceStack, serverPort: Int = 8000, clientPort: Int = 50000): TcpConnection {
         stack.listenTcp(serverPort)

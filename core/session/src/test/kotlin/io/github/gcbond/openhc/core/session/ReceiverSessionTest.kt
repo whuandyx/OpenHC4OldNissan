@@ -26,6 +26,61 @@ import kotlin.test.assertTrue
 /** 用假的层驱动编排器：验证层间交接的顺序（与参考实现一致）和各种异常路径。 */
 class ReceiverSessionTest {
 
+    @Test fun independentVideoWorkDoesNotBlockProtocolAndReportsStartOnce() {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val d = Driver(config = Synthetic.config(audio = AudioSettings()), sink = AccessUnitSink {
+            entered.countDown()
+            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        })
+        d.toPlaying()
+        val originalFeed = d.layers.dmsdp.onFeed
+        d.layers.dmsdp.onFeed = { channel, text ->
+            if (channel == DmsdpChannel.CONTROL && text == "open-audio") {
+                listOf(DmsdpAction.OpenAudioListeners(io.github.gcbond.openhc.core.dmsdp.audio.AudioTransport.TCP))
+            } else originalFeed(channel, text)
+        }
+        d.data(SessionChannel.DMSDP_CONTROL, "open-audio")
+        d.listening(SessionChannel.AUDIO, 40004)
+        d.accepted(SessionChannel.AUDIO)
+        val bytes = "frame".bytes()
+        val work = checkNotNull(d.session.prepareVideoWork(d.idOf(SessionChannel.VIDEO), bytes, 0, bytes.size))
+        val thread = Thread { work.process() }
+        thread.start()
+        try {
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            // 视频 sink 还在阻塞时，设备控制仍可被协议线程处理。
+            d.data(SessionChannel.DMSDP_CONTROL, "crypto")
+            d.data(SessionChannel.AUDIO, "pcm")
+            assertTrue("dmsdp.feed(AUDIO,pcm)" in d.layers.calls)
+            assertTrue(!d.session.isEnded)
+        } finally { release.countDown(); thread.join(3000) }
+        assertTrue(!thread.isAlive)
+        assertEquals(1, work.complete(null).filterIsInstance<SessionEvent.VideoStarted>().size)
+        assertEquals(0, work.complete(null).filterIsInstance<SessionEvent.VideoStarted>().size)
+    }
+
+    @Test fun queuedVideoWorkAndCompletionAreIgnoredAfterStop() {
+        var frames = 0
+        val d = Driver(sink = AccessUnitSink { frames++ })
+        d.toPlaying()
+        val bytes = "frame".bytes()
+        val work = checkNotNull(d.session.prepareVideoWork(d.idOf(SessionChannel.VIDEO), bytes, 0, bytes.size))
+        d.stop()
+        work.process()
+        assertEquals(0, frames)
+        assertEquals(emptyList(), work.complete(IllegalStateException("旧任务")))
+        assertNull(d.session.prepareVideoWork(d.idOf(SessionChannel.VIDEO), bytes, 0, bytes.size))
+    }
+
+    @Test fun videoWorkerErrorsAreCompletedOnProtocolThreadWithCorrectLayer() {
+        val d = Driver()
+        d.toPlaying()
+        val work = checkNotNull(d.session.prepareVideoWork(d.idOf(SessionChannel.VIDEO), byteArrayOf(1), 0, 1))
+        val out = d.record(work.complete(MalformedMessageException("视频半帧错误")))
+        assertEquals("event Ended(协议错误（HISIGHT：视频半帧错误）)", out.endReason())
+    }
+
     /** 记下动作里出现的 id 与通道，把输出描述成便于比较的短文本。 */
     private class Driver(
         config: ReceiverConfig = Synthetic.config(),

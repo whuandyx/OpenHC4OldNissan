@@ -59,6 +59,8 @@ internal class SpeakerSession(
 
     /** 本机发出、还没收到应答的 SETUP：CSeq 文本 → 数据会话。 */
     private val setups = HashMap<String, Stream>()
+    /** 手机重传 RESETUP 时只应答一次操作，不能不断关闭刚重建的端口。仅保留最近的请求。 */
+    private val resetupRequests = LinkedHashSet<Pair<String, String>>()
 
     /** 当前这次调用的输出列表：深处的拆包回调要往里放诊断。 */
     private var out: DmsdpSession.Outputs? = null
@@ -374,6 +376,7 @@ internal class SpeakerSession(
         val trigger = triggerMethod(message)
         when {
             trigger.equals(TRIGGER_OPTIONS, ignoreCase = true) -> onOptions(message, nowMillis)
+            trigger.equals(TRIGGER_RESETUP, ignoreCase = true) -> onResetup(message)
             // CLOSE：老鸿蒙拆掉数据会话之后紧跟着发（2026-11 实机每 3 秒一轮），和 TEARDOWN 一样回 200、关掉对得上的会话。
             trigger.equals(TRIGGER_TEARDOWN, ignoreCase = true) || trigger.equals(TRIGGER_CLOSE, ignoreCase = true) -> onTeardown(message, nowMillis)
             trigger != null -> unhandled(message, "手机触发了没实现的数据会话操作「${trigger.take(32)}」，没有应答")
@@ -416,6 +419,47 @@ internal class SpeakerSession(
         } else {
             note(null, "手机拆除的数据会话 $sessionId 不是当前的，已回 200")
         }
+    }
+
+    /** 手机重置音频 TCP 后请求重建：沿用会话参数，创建新的监听与接受端点。 */
+    private fun onResetup(message: DmsdpMessage) {
+        val cseq = validCSeq(message) ?: return
+        val sessionId = validSessionId(message) ?: return
+        val active = current
+        reply(sessionId, cseq)
+        if (active == null || active.info.dataSessionId != sessionId) {
+            note(active?.info, "RESETUP 已回 200，但不是当前音频会话，不改动当前连接")
+            return
+        }
+        val simple = message.header(SIMPLE)
+        if (simple != null && simple != "1") {
+            note(active.info, "RESETUP 要求非 simple 流程，已应答但未改变当前音频连接")
+            return
+        }
+        val request = sessionId to cseq
+        if (request in resetupRequests) {
+            note(active.info, "重复 RESETUP 已回 200，不重复发送 SETUP")
+            return
+        }
+        resetupRequests += request
+        while (resetupRequests.size > 8) resetupRequests.remove(resetupRequests.first())
+        // 清除旧 SETUP 对账项，迟到应答不能被算作本次重建成功。
+        val pending = setups.entries.iterator()
+        while (pending.hasNext()) if (pending.next().value === active) pending.remove()
+        val previous = active.data
+        if (previous != null && !previous.finished) {
+            previous.finish()
+            emit(AudioEvent.PeerClosed(active.info, previous.depacketizer.bytes))
+        }
+        active.data = null
+        active.port = 0
+        active.setupAtMillis = -1
+        active.answer = null
+        active.acceptedAtMillis = -1
+        note(active.info, "RESETUP 已回 200，沿用音频参数，重建数据端口；旧连接 ${previous?.depacketizer?.bytes ?: 0} 字节，视频会话保持")
+        // 通用 TCP 监听只接受一次连接；必须新建 Endpoint/acceptId，不能只向已 CLOSED 的端点重发 SETUP。
+        out?.add(DmsdpAction.CloseAudioTransport)
+        out?.add(DmsdpAction.OpenAudioListeners(active.info.transport))
     }
 
     /** 不带触发字段、只带 AudioParameter 的参数更新：回 200（这类消息还没在真机上见过，回 200 免得手机等应答）。 */
@@ -617,6 +661,7 @@ internal class SpeakerSession(
         /** 正文里触发字段的名字。 */
         const val TRIGGER_FIELD = "msdp_trigger_method"
         const val TRIGGER_OPTIONS = "OPTIONS"
+        const val TRIGGER_RESETUP = "RESETUP"
         const val TRIGGER_TEARDOWN = "TEARDOWN"
         const val TRIGGER_CLOSE = "CLOSE"
 

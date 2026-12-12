@@ -24,6 +24,8 @@ class BootStartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (!BootStartPolicy.isBootBroadcast(intent.action)) return
         val app = context.applicationContext
+        io.github.gcbond.openhc.settings.DiagnosticLog.log(BootStart.TAG,
+            "收到 BOOT_COMPLETED，开机已过 ${SystemClock.elapsedRealtime()}ms，静默连接=${BootStart.isSilent(app)}")
         if (app is OpenHcApp && BootStart.isSilent(app)) {
             SilentBootWatch(app, goAsync()).start()
         } else {

@@ -146,7 +146,12 @@ class RealLayersFlowTest {
     private fun List<SessionOutput>.writesTo(id: Int) = filterIsInstance<SessionAction.Write>().filter { it.id == id }.map { it.bytes }
 
     @Test
-    fun realDeviceSessionAndProjectionFlow() {
+    fun realDeviceSessionAndProjectionFlow() = projectionFlow(false)
+
+    @Test
+    fun realEncryptedVideoOnIndependentWorkerHasIdenticalFrames() = projectionFlow(true)
+
+    private fun projectionFlow(independentVideo: Boolean) {
         val hashes = ArrayList<String>()
         val nalTypes = ArrayList<List<Int>>()
         val sink = AccessUnitSink { unit ->
@@ -242,11 +247,18 @@ class RealLayersFlowTest {
         val stream = Vectors.videoStream
         val started = ArrayList<SessionOutput>()
         var pos = 0
-        while (pos < stream.size) {
-            val n = minOf(1000, stream.size - pos)
-            started += session.onData(video.id, stream, pos, n, now)
-            pos += n
-        }
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            while (pos < stream.size) {
+                val n = minOf(1000, stream.size - pos)
+                if (independentVideo) {
+                    val work = checkNotNull(session.prepareVideoWork(video.id, stream, pos, n))
+                    executor.submit { work.process() }.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                    started += work.complete(null)
+                } else started += session.onData(video.id, stream, pos, n, now)
+                pos += n
+            }
+        } finally { executor.shutdownNow() }
         assertEquals(Vectors.frameHashes, hashes)
         assertEquals(listOf(7, 8, 5), nalTypes[1])
         assertEquals(1, started.count { it is SessionEvent.VideoStarted })

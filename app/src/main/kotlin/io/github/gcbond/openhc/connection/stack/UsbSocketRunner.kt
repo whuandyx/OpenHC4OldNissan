@@ -6,6 +6,7 @@ import io.github.gcbond.openhc.core.session.SessionChannel
 import io.github.gcbond.openhc.core.session.SessionEvent
 import io.github.gcbond.openhc.core.session.SessionLogic
 import io.github.gcbond.openhc.core.session.SessionOutput
+import io.github.gcbond.openhc.core.session.VideoWorkSession
 import io.github.gcbond.openhc.platform.net.Ethernet
 import io.github.gcbond.openhc.platform.net.EthernetEndpoint
 import io.github.gcbond.openhc.platform.net.Ntb16
@@ -43,13 +44,14 @@ import java.util.concurrent.atomic.AtomicLong
  * ## 数据通路
  * ```
  * USB bulk-IN → NTB 拆包 → 以太网帧 → UserSpaceStack（ARP/IPv4/TCP）
- *   → 按 id 分派 → SessionLogic.onData
+ *   → 按 id 分派 → 音频/控制 SessionLogic.onData；视频 VideoWorkSession → 独立串行解包线程
  * 反方向：SessionAction.Write → UserSpaceStack → IPv4 包 → 以太网头 → NTB → USB bulk-OUT
  * ```
  *
  * ## 线程
  * - 一条**接收线程**：从 USB 读 NTB，拆出帧投递给协议线程；
  * - 一条**协议线程**：所有 [SessionLogic] 调用、协议栈推进、发包都在这里串行执行。
+ * - 一条**视频线程**：仅执行独立的视频解包/解密，完成及错误回协议线程；不并发访问 DMSDP 音频状态。
  *
  * 协议层因此不需要考虑并发（和 SocketRunner 一样）。
  */
@@ -109,7 +111,11 @@ class UsbSocketRunner(
     /** 一个 [SessionAction] 分配的 id 对应什么。 */
     private sealed class Resource(val id: Int) {
         /** 一条已建立的 TCP 连接（服务端 accept 的或主动 connect 的）。 */
-        class Tcp(id: Int, val tuple: TcpTuple) : Resource(id)
+        class Tcp(id: Int, val tuple: TcpTuple, val channel: SessionChannel) : Resource(id) {
+            var receivedBytes = 0L
+            var lastReceivedAt = 0L
+            var videoComplete: ((Exception?) -> List<SessionOutput>)? = null
+        }
 
         /** 一个监听（[SessionAction.Listen]）。 */
         class Listen(id: Int, val channel: SessionChannel, val port: Int, val acceptId: Int) : Resource(id)
@@ -151,14 +157,14 @@ class UsbSocketRunner(
     var linkLost: Boolean = false
         private set
 
-    val isTerminated: Boolean get() = terminated.count == 0L
+    val isTerminated: Boolean get() = terminated.count == 0L && videoWorker?.isTerminated != false
 
     /** 一块从 USB 读上来的帧；[task] 非空时是一个要在协议线程上执行的任务（不是网络数据）。 */
     private class Frame(
         val data: ByteArray,
         val length: Int,
         val task: ((Long) -> List<SessionOutput>)? = null,
-    )
+    ) { val queuedAtNanos: Long = System.nanoTime() }
 
     // 计数，排查用。
     private val framesFromPhone = AtomicLong()
@@ -176,6 +182,7 @@ class UsbSocketRunner(
     /** [deliverReceivedData] 复用的读缓冲和 TCP 资源快照（只在协议线程上用，不用加锁保护内容）。 */
     private val readBuffer = ByteArray(options.readBufferBytes)
     private val tcpSnapshot = ArrayList<Resource.Tcp>()
+    @Volatile private var videoWorker: BoundedVideoWorker? = null
 
     /** 协议线程组好的 NTB，等 [sendLoop] 写进 USB。 */
     private val outboundBlocks = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
@@ -222,7 +229,12 @@ class UsbSocketRunner(
         inboundFrames.add(Frame(STOP_MARKER, 0, task))
     }
 
-    fun awaitTermination(timeoutMillis: Long): Boolean = terminated.await(timeoutMillis, TimeUnit.MILLISECONDS)
+    fun awaitTermination(timeoutMillis: Long): Boolean {
+        val startedAt = System.nanoTime()
+        if (!terminated.await(timeoutMillis.coerceAtLeast(0), TimeUnit.MILLISECONDS)) return false
+        val left = (timeoutMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)).coerceAtLeast(0)
+        return videoWorker?.awaitReleased(left) ?: true
+    }
 
     override fun close() {
         synchronized(lock) {
@@ -343,8 +355,14 @@ class UsbSocketRunner(
     private fun runLoop() {
         try {
             execute(session.start(now()))
+            var reportedAt = System.nanoTime()
+            var maxQueueWait = 0L
+            var maxWork = 0L
+            var audioReportedAt = reportedAt
             while (!session.isEnded && running.get()) {
                 val frame = inboundFrames.poll(waitMillis(), TimeUnit.MILLISECONDS)
+                val workAt = System.nanoTime()
+                if (frame != null) maxQueueWait = maxOf(maxQueueWait, workAt - frame.queuedAtNanos)
                 if (!running.get() && (frame == null || (frame.length == 0 && frame.task == null))) break
                 if (frame != null) {
                     val task = frame.task
@@ -360,13 +378,49 @@ class UsbSocketRunner(
                 if (!session.isEnded && due != null && now() >= due) {
                     execute(session.onTick(now()))
                 }
+                val finishedAt = System.nanoTime()
+                maxWork = maxOf(maxWork, finishedAt - workAt)
+                if (finishedAt - reportedAt >= 2_000_000_000L) {
+                    options.log("USB 调度：待处理 ${inboundFrames.size} 帧，排队最大 ${maxQueueWait / 1_000_000}ms，" +
+                        "单轮工作最大 ${maxWork / 1_000_000}ms，待发 ${outboundBlocks.size} 块")
+                    reportedAt = finishedAt
+                    maxQueueWait = 0
+                    maxWork = 0
+                }
+                if (finishedAt - audioReportedAt >= 5_000_000_000L) {
+                    videoWorker?.let { options.log(it.diagnostic()) }
+                    val audio = synchronized(lock) {
+                        resources.values.filterIsInstance<Resource.Tcp>().filter { it.channel == SessionChannel.AUDIO }
+                    }
+                    for (resource in audio) {
+                        val connection = stack.connectionByTuple(resource.tuple) ?: continue
+                        val idle = if (resource.lastReceivedAt == 0L) -1L else now() - resource.lastReceivedAt
+                        options.log("音频 TCP 接收：累计 ${resource.receivedBytes} 字节，距上次数据 ${idle}ms，" +
+                            "状态 ${connection.state}，重组缓存 ${connection.bufferedForWindow()} 字节")
+                    }
+                    audioReportedAt = finishedAt
+                }
             }
         } catch (t: Throwable) {
             failure = t
             options.log("协议线程意外结束：${describe(t)}")
         } finally {
-            running.set(false)
-            terminated.countDown()
+            try {
+                // 先结束媒体会话，使正在执行的旧视频任务不能再投递到下一次投屏。
+                try { execute(session.stop(now())) } catch (_: Exception) { }
+                running.set(false)
+                videoWorker?.close()
+                if (videoWorker?.awaitReleased(options.stopGraceMillis) == false) {
+                    options.log("视频解包线程没有按时退出，保留未收尾状态，禁止作为已释放执行器重连")
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                options.log("等待视频解包线程退出被中断，按实际线程状态判断收尾")
+            } finally {
+                running.set(false)
+                videoWorker?.close()
+                terminated.countDown()
+            }
         }
     }
 
@@ -391,7 +445,7 @@ class UsbSocketRunner(
         } catch (e: Exception) {
             options.log("处理帧出错：${describe(e)}")
         }
-        drainStack(now())
+        // runLoop 随后统一 tick/drain；避免每个以太网帧扫描、交付整张资源表两次。
     }
 
     /** 帧的类型摘要，排查用（不解析内容，只看以太网类型和 IP 协议号）。 */
@@ -449,7 +503,7 @@ class UsbSocketRunner(
                 continue
             }
             synchronized(lock) {
-                resources[listener.acceptId] = Resource.Tcp(listener.acceptId, connection.tuple)
+                resources[listener.acceptId] = Resource.Tcp(listener.acceptId, connection.tuple, listener.channel)
             }
             val remote = TcpTuple.formatAddress(connection.tuple.remoteAddress)
             execute(session.onAccepted(listener.acceptId, remote, nowMillis))
@@ -466,11 +520,34 @@ class UsbSocketRunner(
         // 「连上一会儿自己断」时完全看不出是手机主动断、还是我们的包没发出去、还是保活判死。
         for (closed in stack.takeClosedConnections()) {
             val id = findTcpId(closed.tuple) ?: continue
-            synchronized(lock) { resources.remove(id) }
-            val reason = "${closed.tuple}：${closed.reason}"
-            options.log("连接已关闭 —— $reason")
-            execute(session.onClosed(id, nowMillis))
+            val resource = synchronized(lock) { resources[id] } as? Resource.Tcp ?: continue
+            notifyTcpClosed(resource, closed.reason, nowMillis)
         }
+    }
+
+    /** 从资源表移除是一次性的关闭闸门，FIN 与后续挥手完成不能重复通知会话。 */
+    private fun notifyTcpClosed(resource: Resource.Tcp, reason: String, nowMillis: Long) {
+        val removed = synchronized(lock) {
+            if (resources[resource.id] !== resource) false else { resources.remove(resource.id); true }
+        }
+        if (!removed) return
+        options.log("连接已关闭（${resource.channel}）—— ${resource.tuple}：$reason")
+        val worker = videoWorker.takeIf { resource.channel == SessionChannel.VIDEO }
+        val deferred = worker?.fence {
+            if (running.get()) submit { session.onClosed(resource.id, it) }
+        } == true
+        if (!deferred) {
+            // worker 错误完成可能还排在协议队列中，不能先用 EOF 关闭端点、吞掉真正的解包错误。
+            val error = worker?.failure
+            if (error != null) failVideo(resource, error, nowMillis)
+            else execute(session.onClosed(resource.id, nowMillis))
+        }
+    }
+
+    private fun failVideo(resource: Resource.Tcp, error: Throwable, nowMillis: Long) {
+        val exception = error as? Exception ?: IllegalStateException("视频解包线程异常：${describe(error)}", error)
+        execute(resource.videoComplete?.invoke(exception)
+            ?: session.onIoError(resource.id, exception.message ?: "视频解包线程异常", nowMillis))
     }
 
     /** 把各条连接上收到的数据交给会话。 */
@@ -492,9 +569,41 @@ class UsbSocketRunner(
             while (true) {
                 val count = connection.read(buffer)
                 if (count <= 0) break
+                resource.receivedBytes += count
+                resource.lastReceivedAt = nowMillis
                 // 只有真的读满整块时才复制：短读直接用 copyOf(count)，和以前行为一致。
                 val data = if (count == buffer.size) buffer.copyOf() else buffer.copyOf(count)
-                execute(session.onData(resource.id, data, 0, data.size, nowMillis))
+                val work = if (resource.channel == SessionChannel.VIDEO) {
+                    (session as? VideoWorkSession)?.prepareVideoWork(resource.id, data, 0, data.size)
+                } else null
+                if (work != null) {
+                    resource.videoComplete = work.complete
+                    val worker = videoWorker ?: BoundedVideoWorker("${options.threadName}-video",
+                        onUnexpectedFailure = { error ->
+                            if (running.get()) submit { failVideo(resource, error, it); emptyList() }
+                        },
+                    ).also {
+                        videoWorker = it
+                        options.log("独立视频解包线程已启动；音频与控制保持协议线程串行处理")
+                    }
+                    val complete = work.complete
+                    if (!worker.offer(data.size, work.process) { error ->
+                            if (running.get()) submit { complete(error) }
+                        }) {
+                        // 加密字节流不能丢任意块后继续解析；容量超限明确结束，由既有恢复策略处理。
+                        val reason = worker.failure?.let { "视频解包线程已失败：${describe(it)}" } ?: "视频解包队列超限"
+                        options.log("$reason，结束本次连接以避免破坏字节流")
+                        val error = worker.failure
+                        if (error != null) failVideo(resource, error, nowMillis)
+                        else execute(session.onIoError(resource.id, reason, nowMillis))
+                        return
+                    }
+                } else execute(session.onData(resource.id, data, 0, data.size, nowMillis))
+            }
+            // FIN 是读方向 EOF，不必等到整个 TCP 挥手完成才通知；此前一直滞留在 CLOSE_WAIT。
+            if (connection.peerFinReceived) {
+                stack.closeTcp(resource.tuple, nowMillis)
+                notifyTcpClosed(resource, "收到 FIN，已读完此前数据", nowMillis)
             }
         }
     }
@@ -676,7 +785,7 @@ class UsbSocketRunner(
             return
         }
         synchronized(lock) {
-            resources[action.id] = Resource.Tcp(action.id, connection.tuple)
+            resources[action.id] = Resource.Tcp(action.id, connection.tuple, action.channel)
             pendingConnects[action.id] = PendingConnect(action.id, connection.tuple, now())
         }
     }

@@ -150,6 +150,15 @@ class AudioJitterQueue(
         }
     }
 
+    /** 稳定 PCM 长断供：原子确认仍为空，避免刚入队的数据被误判为停播。 */
+    fun tryStarveIfStillEmpty(): Boolean = lock.withLock {
+        if (closed || !releasing || buffered > 0) return false
+        starved++
+        releasing = false
+        aboveSince = null
+        true
+    }
+
     /** 起播窗口里：高于目标就从最旧的丢起，丢到不低于目标为止（至少留一块）。只在持锁时调用。 */
     private fun trimStartBurst() {
         val since = releasedAt ?: return
