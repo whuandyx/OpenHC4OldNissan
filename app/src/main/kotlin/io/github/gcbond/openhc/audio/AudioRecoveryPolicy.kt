@@ -68,8 +68,6 @@ internal object AudioRecoveryPolicy {
     fun replacementCreated(state: AudioRecoveryState): AudioRecoveryState =
         state.copy(awaitingReplacement = false)
 
-    fun healthy(): AudioRecoveryState = AudioRecoveryState()
-
     /** 替换播放器只复用同一条流的协商格式；格式改变走普通重建，不偷偷改速率/声道。 */
     fun retainsFormat(
         currentSampleRate: Int,

@@ -37,7 +37,7 @@ class AudioRecoveryPolicyTest {
         assertEquals(false, AudioRecoveryPolicy.replacementCreated(second).awaitingReplacement)
     }
 
-    @Test fun successfulReplacementRetainsAttemptBudgetUntilHealthyAndThenResets() {
+    @Test fun successfulReplacementRetainsAttemptBudgetForThisSession() {
         val attempted = AudioRecoveryPolicy.recordAttempt(AudioRecoveryState(), 1_000)
         val created = AudioRecoveryPolicy.replacementCreated(attempted)
         assertEquals(false, created.awaitingReplacement)
@@ -46,7 +46,18 @@ class AudioRecoveryPolicyTest {
             AudioRecoveryDecision.ALLOW,
             AudioRecoveryPolicy.decideFatal(fatal = true, state = created, nowMillis = 2_000),
         )
-        assertEquals(AudioRecoveryState(), AudioRecoveryPolicy.healthy())
+    }
+
+    @Test fun stablePlaybackDoesNotResetThePerSessionBudget() {
+        val first = AudioRecoveryPolicy.replacementCreated(
+            AudioRecoveryPolicy.recordAttempt(AudioRecoveryState(), 1_000),
+        )
+        val second = AudioRecoveryPolicy.recordAttempt(first, 3_000)
+        assertEquals(2, second.attempts)
+        assertEquals(
+            AudioRecoveryDecision.LIMIT,
+            AudioRecoveryPolicy.decideFatal(fatal = true, state = second, nowMillis = 5_000),
+        )
     }
 
     @Test fun successfulRecoveryKeepsTheNegotiatedFormat() {

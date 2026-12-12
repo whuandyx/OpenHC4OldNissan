@@ -479,7 +479,7 @@ class AudioPlayer(
             clockMillis = { System.nanoTime() / 1_000_000 },
         )
         framesWritten += result.bytes / trackFrameBytes
-        recordWritten(result.bytes / trackFrameBytes)
+        recordWritten((result.bytes / trackFrameBytes).toLong())
         if (beginning && result.bytes > 0) {
             if (!started) {
                 started = true
@@ -517,7 +517,7 @@ class AudioPlayer(
             { done, count -> io.github.gcbond.openhc.platform.compat.PlatformCompat.writeBlocking(t, data, offset + done, count) },
             { Thread.sleep(5) }, { System.nanoTime() / 1_000_000 })
         framesWritten += result.bytes / trackFrameBytes
-        recordWritten(result.bytes / trackFrameBytes)
+        recordWritten((result.bytes / trackFrameBytes).toLong())
         result.failure?.let { fatal(it) }
         return result.bytes
     }

@@ -121,14 +121,6 @@ internal class AudioOutput(
             when (event) {
                 is AudioPlayer.Event.Started, is AudioPlayer.Event.Resumed -> {
                     sound(true)
-                    // 只有仍在 streams 中的这一路成功出声，才清掉本路之前的恢复预算；迟到的旧
-                    // 播放器回调不能把新播放器的限制重置掉。
-                    synchronized(lock) {
-                        if (streams[key] === this) {
-                            recoveryStates.remove(key)
-                            recoveryExhaustedSignals.remove(key)
-                        }
-                    }
                 }
                 is AudioPlayer.Event.Starved -> sound(false)
                 is AudioPlayer.Event.Failed -> if (event.fatal) sound(false)
@@ -153,7 +145,10 @@ internal class AudioOutput(
             synchronized(this) { finished = true }
             sound(false)
             player.close()
-            return !awaitRelease || player.awaitReleased(RECOVERY_RELEASE_TIMEOUT_MILLIS)
+            // close() 只发停止请求；资源仍由 AudioPlayer 自己的 owner thread 释放。
+            // fatal 替换路径把尚未完成的对象放进 pendingReleases，由后续新包轮询 isReleased，
+            // 不在协议线程上 join native 播放线程。
+            return !awaitRelease || player.isReleased
         }
 
         fun label(): String = "${key.route.label}（${AudioBus.laneLabel(key.lane)}）"
@@ -578,8 +573,6 @@ internal class AudioOutput(
         /** 控制连接上的声音这么久之内收到过，就算还在放。 */
         private const val CONTROL_AUDIO_ACTIVE_MS = 1_500L
 
-        /** fatal 收尾只在协议线程上等待这么久；超时后由 pendingReleases 继续保护建轨。 */
-        private const val RECOVERY_RELEASE_TIMEOUT_MILLIS = 500L
         private const val RECOVERY_LOG_SPACING_MILLIS = 1_000L
 
         fun encodingOf(codec: AudioCodec): AudioPlayer.Encoding =
