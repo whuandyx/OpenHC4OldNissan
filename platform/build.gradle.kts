@@ -26,30 +26,31 @@ val legacyUsbTargets = mapOf(
     "x86" to "i686-linux-android16",
     "x86_64" to "x86_64-linux-android21",
 )
+// Resolve the toolchain while configuring the task. Keeping the Exec action to
+// plain paths/strings makes this task compatible with Gradle configuration
+// cache; the old doFirst closure captured the Android Gradle script object.
+val legacyUsbNdk = File(android.sdkDirectory, "ndk/21.4.7075529")
+val legacyUsbHost = when {
+    System.getProperty("os.name").startsWith("Windows") -> "windows-x86_64"
+    System.getProperty("os.name").startsWith("Mac") -> "darwin-x86_64"
+    else -> "linux-x86_64"
+}
+val legacyUsbLlvm = File(legacyUsbNdk, "toolchains/llvm/prebuilt/$legacyUsbHost")
+val legacyUsbCompiler = File(legacyUsbLlvm, "bin/clang" + if (legacyUsbHost.startsWith("windows")) ".exe" else "")
+val legacyUsbSysroot = File(legacyUsbLlvm, "sysroot")
 val legacyUsbTasks = legacyUsbTargets.map { (abi, target) ->
     tasks.register<Exec>("compileLegacyUsb${abi.replace("-", "").replace("_", "")}") {
         val source = file("src/main/c/legacy_usb.c")
-        val output = legacyUsbJni.map { it.dir(abi).file("libopenhc_usb_legacy.so") }
+        val output = File(legacyUsbJni.get().asFile, "$abi/libopenhc_usb_legacy.so")
         inputs.file(source)
+        inputs.file(legacyUsbCompiler)
         inputs.property("target", target)
         outputs.file(output)
-        doFirst {
-            val ndk = File(android.sdkDirectory, "ndk/21.4.7075529")
-            val os = System.getProperty("os.name")
-            val host = when {
-                os.startsWith("Windows") -> "windows-x86_64"
-                os.startsWith("Mac") -> "darwin-x86_64"
-                else -> "linux-x86_64"
-            }
-            val llvm = File(ndk, "toolchains/llvm/prebuilt/$host")
-            val compiler = File(llvm, "bin/clang" + if (host.startsWith("windows")) ".exe" else "")
-            check(compiler.isFile) { "请安装 NDK 21.4.7075529（Android 4/API16 JNI）" }
-            output.get().asFile.parentFile.mkdirs()
-            commandLine(compiler.absolutePath, "--target=$target", "--sysroot=${File(llvm, "sysroot").absolutePath}",
-                "-std=c99", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror", "-fvisibility=hidden",
-                "-Wl,--no-undefined", "-Wl,--hash-style=sysv", "-Wl,-z,max-page-size=16384",
-                source.absolutePath, "-o", output.get().asFile.absolutePath)
-        }
+        output.parentFile.mkdirs()
+        commandLine(legacyUsbCompiler.absolutePath, "--target=$target", "--sysroot=${legacyUsbSysroot.absolutePath}",
+            "-std=c99", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror", "-fvisibility=hidden",
+            "-Wl,--no-undefined", "-Wl,--hash-style=sysv", "-Wl,-z,max-page-size=16384",
+            source.absolutePath, "-o", output.absolutePath)
     }
 }
 android.sourceSets.getByName("main").jniLibs.srcDir(legacyUsbJni)

@@ -1,0 +1,59 @@
+# Nissan Android 4 构建与测试
+
+本仓库当前面向 `v4` 分支的 2020 款日产天籁车机（HSAE NTDA3、Android 4.4.3、API 19）。应用使用 `nissanRelease` 变体；它是非 debuggable 的日产适配包，仍保留车机所需的 root USB fallback。构建通过不等于真机连接、音视频听感或按键验收通过。
+
+## 快速入口
+
+Windows 本地可按改动范围运行：
+
+```powershell
+.\tools\build-nissan.ps1 -Scope core
+.\tools\build-nissan.ps1 -Scope platform
+.\tools\build-nissan.ps1 -Scope app
+```
+
+完整发布前检查（核心测试、平台测试、日产应用测试、lint 和 APK）：
+
+```powershell
+.\tools\build-nissan.ps1 -Scope full
+```
+
+脚本默认使用 `--max-workers=2` 和 `--configuration-cache`。需要清楚地测量一次性配置或排查配置缓存时，可加 `-NoConfigurationCache`；需要避免 Gradle daemon 时加 `-NoDaemon`。脚本不读取或生成身份文件、签名配置、配对密钥或 APK 到源码树之外的任何位置。
+
+等价的 CI 任务集合为：
+
+```text
+:core:common:test :core:nearby:test :core:auth:test
+:core:dmsdp:test :core:hisight:test :core:session:test
+:platform:testReleaseUnitTest :app:testNissanReleaseUnitTest
+:app:lintNissanRelease :app:assembleNissanRelease
+```
+
+CI 通过 `--configuration-cache` 复用配置阶段；代码或构建脚本变化后，Gradle 会自动丢弃不适用的缓存。配置缓存只加速 Gradle 配置，不减少测试、lint 或 APK 任务。
+
+## 实测基线（2026-12-13，Windows 11）
+
+测试环境：Java 17、Gradle 8.13、Android SDK `D:\Android\Sdk`、`--max-workers=2`。以下是同一工作树的完整任务集合，不是干净 checkout 的承诺值：
+
+| 场景 | 结果 | 时间 | 任务状态 |
+| --- | --- | ---: | --- |
+| 首轮完整检查（原配置） | 成功 | 255.06 s | 136 actionable；115 executed、21 from cache |
+| 普通增量复跑（原配置） | 成功 | 26.10 s | 136 actionable；1 executed、135 up-to-date |
+| 修复后的配置缓存首轮 | 成功 | 约 138 s | 137 actionable；20 executed、117 up-to-date |
+| 修复后的配置缓存命中轮 | 成功 | 约 12 s | 137 actionable；1 executed、136 up-to-date |
+
+配置缓存首轮期间原有的 Kotlin/Android 输出被重新判定；命中轮才用于衡量配置阶段收益。普通增量中唯一反复执行的是 `:app:lintNissanRelease`，其报告任务由 Android Lint 管理，不能通过删测试或伪造输出规避。
+
+当前测试报告合计 1,326 项：核心六模块 662、平台 release 单测 389、日产应用单测 275；失败、错误和跳过均为 0。这个数字按 XML 报告统计，随测试增删变化，不是对真机行为的承诺。
+
+## 原生库与工具链边界
+
+平台 JNI 仍按现有配置构建 `armeabi-v7a`、`arm64-v8a`、`x86`、`x86_64` 四个 ABI，使用 NDK `21.4.7075529`。当前没有足够的实车证据证明可以删除任一 ABI，因此没有为缩短构建时间改变 APK 内容。真正的车机验收仍需在目标 NTDA3 上安装并记录 ADB/车机日志。
+
+构建前可运行公开树检查：
+
+```powershell
+python tools/check_public_tree.py
+```
+
+它会拒绝身份 JSON、签名材料、私钥和 APK 进入仓库；不要把本机签名或配对数据加入提交。

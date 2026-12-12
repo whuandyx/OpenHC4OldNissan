@@ -21,6 +21,7 @@ jobs:
       - name: 检查并构建日产非调试包
         run: >-
           ./gradlew --console=plain
+          --configuration-cache
           :core:common:test :core:nearby:test :core:auth:test
           :core:dmsdp:test :core:hisight:test :core:session:test
           :platform:testReleaseUnitTest :app:testNissanReleaseUnitTest

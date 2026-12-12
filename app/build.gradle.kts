@@ -146,6 +146,21 @@ android {
 // root helper 不依赖应用/Kotlin/MultiDex：单独编译成一个 DEX，供 Android 4 的 app_process 注册框架 JNI 后加载。
 val rootHelperClasses = layout.buildDirectory.dir("rootHelper/classes")
 val rootHelperDex = layout.buildDirectory.dir("generated/rootHelperAssets")
+// Resolve fixed tool/output paths during configuration so the Exec task does
+// not retain the Android Gradle script object in its action closure. This also
+// lets repeated local builds reuse Gradle's configuration cache safely.
+val rootHelperBuildDir = layout.buildDirectory.get().asFile
+val rootHelperDexRawDir = File(rootHelperBuildDir, "generated/rootHelperDexRaw")
+val rootHelperDexDir = File(rootHelperBuildDir, "generated/rootHelperAssets")
+val rootHelperJarFile = File(rootHelperBuildDir, "rootHelper/root-usb-helper.jar")
+val rootHelperD8 = File(android.sdkDirectory, "build-tools/${android.buildToolsVersion}")
+// The Android plugin populates bootClasspath lazily, so resolving it here
+// would be empty under configuration cache. The compile SDK's android.jar is
+// the same boot library needed by d8 and is stable across task invocations.
+val rootHelperBootClasspath = File(
+    android.sdkDirectory,
+    "platforms/android-${libs.versions.compileSdk.get()}/android.jar",
+).absolutePath
 val compileRootUsbHelper by tasks.registering(JavaCompile::class) {
     source(fileTree("src/rootHelper/java") { include("**/*.java") })
     classpath = files(android.bootClasspath)
@@ -162,24 +177,22 @@ val rootHelperJar by tasks.registering(Jar::class) {
 }
 val dexRootUsbHelper by tasks.registering(Exec::class) {
     dependsOn(rootHelperJar)
-    inputs.file(rootHelperJar.flatMap { it.archiveFile })
-    outputs.file(rootHelperDex.map { it.file("root-usb-helper.dex") })
-    doFirst {
-        val output = rootHelperDex.get().asFile.apply { mkdirs() }
-        val buildTools = File(android.sdkDirectory, "build-tools/${android.buildToolsVersion}")
-        val args = listOf("--min-api", "16", "--no-desugaring", "--lib", android.bootClasspath.first().absolutePath,
-            "--output", output.absolutePath, rootHelperJar.get().archiveFile.get().asFile.absolutePath)
-        if (System.getProperty("os.name").startsWith("Windows")) {
-            commandLine(listOf("cmd", "/c", File(buildTools, "d8.bat").absolutePath) + args)
-        } else commandLine(listOf(File(buildTools, "d8").absolutePath) + args)
+    inputs.file(rootHelperJarFile)
+    outputs.dir(rootHelperDexRawDir)
+    rootHelperDexRawDir.mkdirs()
+    val args = listOf("--min-api", "16", "--no-desugaring", "--lib", rootHelperBootClasspath,
+        "--output", rootHelperDexRawDir.absolutePath, rootHelperJarFile.absolutePath)
+    if (System.getProperty("os.name").startsWith("Windows")) {
+        commandLine(listOf("cmd", "/c", File(rootHelperD8, "d8.bat").absolutePath) + args)
+    } else commandLine(listOf(File(rootHelperD8, "d8").absolutePath) + args)
+}
+val copyRootUsbHelperDex by tasks.registering(Sync::class) {
+    dependsOn(dexRootUsbHelper)
+    from(rootHelperDexRawDir) {
+        include("classes.dex")
+        rename { "root-usb-helper.dex" }
     }
-    doLast {
-        val output = rootHelperDex.get().asFile
-        val dex = File(output, "classes.dex")
-        check(dex.isFile) { "root helper DEX 未生成" }
-        dex.copyTo(File(output, "root-usb-helper.dex"), overwrite = true)
-        dex.delete()
-    }
+    into(rootHelperDexDir)
 }
 android.sourceSets.getByName("debug").assets.srcDir(rootHelperDex)
 android.sourceSets.getByName("nissanRelease").assets.srcDir(rootHelperDex)
@@ -189,7 +202,7 @@ tasks.matching {
     it.name == "mergeDebugAssets" || it.name == "mergeNissanReleaseAssets" ||
         ((it.name.contains("NissanRelease") || it.name.contains("Debug")) && it.name.contains("lint", ignoreCase = true))
 }
-    .configureEach { dependsOn(dexRootUsbHelper) }
+    .configureEach { dependsOn(copyRootUsbHelperDex) }
 
 dependencies {
     implementation(project(":core:common"))
