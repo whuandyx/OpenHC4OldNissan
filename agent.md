@@ -253,3 +253,14 @@ audio12 已完成视频生命周期专项加固，详情与复现证据见 `docs
 - 视频解码参数和算法保持原策略；复核独立解包的FIFO、EOF屏障、错误优先和实际线程退出；积压/解码异常纳入自动诊断。
 - 构建使用tools/build-nissan.ps1按core/platform/app/full运行；configuration cache可复用。原配置普通增量26.10秒，对比缓存命中约12秒；255.06秒首轮不是缓存加速的可直接比较基线。没有为降低数字删除协议/生命周期覆盖；避免重复变体运行更有价值。
 - audio9日志不能视作新版实测；当前没有真机/可写U盘，APK构建后放仓库外D:/git/openhc，需实车验证导航混播、行驶、拔插、重启和退出再进入。
+
+### 本轮验收与交付
+
+- 2026-12-13 完整日产验证通过：core 662 / platform release 395 / Nissan app 304，合计1361项，失败/错误/跳过0；lintNissanRelease、assembleNissanRelease通过。通用platform lint历史问题仍未宣称清零。
+- 新增35项有效回归。视频局部入口16项约6.93秒；完整发布入口禁止过滤，配置缓存充分命中复检约2.18秒；修改源码后的最后完整验证81.37秒。具体缓存边界见docs/BUILD_NISSAN.md。
+- 源码构建点a77b810；APK为0.3.6-android4-nissan-audio13 / versionCode322，DEBUG=false、ROOT_USB_FALLBACK=true，v1/v2签名验证通过，证书保持原包一致。
+- APK：D:/git/openhc/OpenHC-0.3.6-android4-nissan-audio13.apk（6,355,611字节）；SHA256：c28efb11c8d8796769d167261ee95c3318fb298c37be241788f4fc72c420caf2。
+- 最后阶段修复了原始USB短写/负值/异常的整块重发风险：仅明确0字节可有限重试；PARTIAL/UNKNOWN结束旧链路并保留错误，交给既有重连/拔插闸门。两个发送源共享的状态在锁内捕获，poison防止后续NTB继续写入。
+- 视频worker完成/错误/EOF通过独立有界队列回协议线程，不等待入站原始帧队列；关键队列满明确终止，普通输入队列满非阻塞拒绝。覆盖OUT阻塞、入站满、worker回调/EOF/异常组合场景。
+- 音频所有旧流（包括RESETUP/格式切换）先登记owner释放gate，再异步关闭，待真正released才创建新播放器；gate内部同步但不持锁执行外部close回调，避免与活动流锁反序。新增write_age_ms及playback_head_age_ms，未无证据启用播放头冻结强制重建。
+- 最后检查没有ADB设备，只有C/D盘，无可写U盘。已复制APK到上述目录，未安装、未实车验证、未复制到不存在的U盘。后续实车需重点测导航混播、行驶时卡顿/快播/无声、重启首次回连、拔插及退出返回，并从应用导出ZIP。
