@@ -36,6 +36,10 @@ internal class SystemSnapshotCollector(private val context: Context) {
             setProperty("attemptStatus", rootResult.status)
             setProperty("evidencePresent", status.exists().toString())
         }.also { props -> File(folder, "app-root-verification.properties").outputStream().use { props.store(it, "OpenHC root verification") } }
+        io.github.gcbond.openhc.platform.compat.DiagLog.i(
+            "OpenHC-Diagnostics",
+            "root_verified=${if (hasRoot) 1 else 0} root_uid=${evidence.getProperty("uid") ?: "unknown"} root_attempt=${rootResult.status}",
+        )
         File(folder, "app-process.txt").writeText(DiagnosticText.redact(readLimited(File("/proc/self/status"))))
         if (!hasRoot) {
             for ((label, args) in listOf(

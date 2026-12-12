@@ -267,7 +267,9 @@ object LogExport {
     }
 
     fun share(context: Context): Boolean {
-        if (!busy.compareAndSet(false, true)) return true
+        if (!busy.compareAndSet(false, true)) {
+            Toast.makeText(context, "诊断包正在导出，请稍候", Toast.LENGTH_SHORT).show(); return true
+        }
         executor.execute {
             try {
                 val copy = cacheZip(context)
@@ -286,7 +288,7 @@ object LogExport {
                     } catch (_: ActivityNotFoundException) { Toast.makeText(context, R.string.log_share_failed, Toast.LENGTH_LONG).show() }
                 }
             } catch (e: Exception) {
-                main.post { Toast.makeText(context, context.getString(R.string.log_export_failed, e.javaClass.simpleName), Toast.LENGTH_LONG).show() }
+                main.post { Toast.makeText(context, context.getString(R.string.log_export_failed, e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show() }
             } finally { busy.set(false) }
         }
         return true
