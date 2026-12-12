@@ -89,8 +89,11 @@ class ReceiveBuffer(
         // 乱序段占满缓存时，必须给补洞段让位。否则连补洞重传也一直被拒绝，
         // ACK 永远不能前进，单条 TCP 会永久断流。远端乱序段尚未累计确认，可安全等待重传。
         if (freshSeq == known && fresh <= capacity) {
-            while (bufferedBytes() + fresh > capacity && segments.isNotEmpty()) {
-                segments.removeAt(segments.lastIndex)
+            while (bufferedBytes() + fresh > capacity) {
+                // 只有真正位于按序前缀之后的乱序段才可释放。若应用尚未读取、缓存里
+                // 全是 [delivered, rcvNxt) 的连续字节，不能为新数据删除已接收字节；
+                // 否则会在通告窗口仍为零时静默破坏 TCP 字节流。
+                if (!dropFarthestOutOfOrder()) break
                 overflowed = true
             }
         }
@@ -173,6 +176,24 @@ class ReceiveBuffer(
                 else -> i++
             }
         }
+    }
+
+    /** 释放最远的乱序段；连续前缀属于尚未读取的应用数据，绝不能删除。 */
+    private fun dropFarthestOutOfOrder(): Boolean {
+        var cursor = delivered
+        var prefixEnd = -1
+        for (index in segments.indices) {
+            val segment = segments[index]
+            if (Seq.after(segment.seq, cursor)) break
+            if (Seq.after(segment.end, cursor)) {
+                cursor = segment.end
+                prefixEnd = index
+            }
+        }
+        val removable = segments.lastIndex
+        if (removable <= prefixEnd) return false
+        segments.removeAt(removable)
+        return true
     }
 
     /** 清空。 */

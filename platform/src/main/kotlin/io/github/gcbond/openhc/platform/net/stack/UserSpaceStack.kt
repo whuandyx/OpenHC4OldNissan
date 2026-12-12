@@ -199,6 +199,17 @@ class UserSpaceStack(
         return copy
     }
 
+    /**
+     * 查看待发出的第一个 IPv4 包但不移除它。
+     *
+     * 用户态 USB 执行器用这个边界实现非阻塞的出向背压：USB 队列满时，包留在协议栈内，
+     * 不会因为把它先取走而静默丢掉 TCP/控制字节。
+     */
+    fun peekOutboundPacket(): ByteArray? = outboundPackets.firstOrNull()
+
+    /** 移除已经成功交给 USB 出向队列的第一个 IPv4 包。 */
+    fun removeOutboundPacket(): ByteArray? = if (outboundPackets.isEmpty()) null else outboundPackets.removeAt(0)
+
     /** 一条已经关闭的连接：四元组 + 为什么关（排查「连上一会儿自己断」时唯一能看的东西）。 */
     class ClosedConnection(val tuple: TcpTuple, val reason: String)
 

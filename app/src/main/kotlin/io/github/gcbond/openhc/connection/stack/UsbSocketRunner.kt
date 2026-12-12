@@ -17,8 +17,8 @@ import io.github.gcbond.openhc.platform.net.NtbPort
 import io.github.gcbond.openhc.platform.net.NtbPortError
 import java.io.Closeable
 import java.io.IOException
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -99,13 +99,24 @@ class UsbSocketRunner(
         /** 单个以太网帧的上限（MTU 1500 足够，留些余量）。 */
         val maxFrameBytes: Int = 2048,
         /**
+         * 接收线程与协议线程之间最多排队多少个以太网帧。
+         *
+         * 队列满时接收线程等待协议线程取走帧，不丢掉原始帧。结合 [maxQueuedFrameBytes]，
+         * 这是 USB→TCP 的内存上限；TCP 自己的通告窗口仍由每条连接的 receive buffer 决定。
+         */
+        val maxQueuedFrames: Int = 256,
+        /** 接收队列中原始以太网帧的字节上限。 */
+        val maxQueuedFrameBytes: Int = 512 * 1024,
+        /**
          * 待发 NTB 队列的上限（块数）。
          *
          * 发送在单独的线程上做，队列是协议线程和发送线程之间的缓冲。手机收得慢时队列会积压，
-         * 积到上限就丢最老的帧——投屏丢几帧比把协议线程堵死（画面卡住、保活判死断连）好得多。
-         * 一帧一块，投屏满速约 60 帧/秒，128 块相当于 2 秒的余量。
+         * 积到上限后保留队首顺序，协议栈暂不移除新的包，等发送线程腾出空间；协议线程不调用
+         * 或等待 USB 写入。一帧一块，投屏满速约 60 帧/秒，128 块相当于 2 秒的余量。
          */
         val maxQueuedBlocks: Int = 128,
+        /** 单条 TCP 连接在发送缓冲满时保留的、尚未接受的 SessionAction.Write 字节上限。 */
+        val maxPendingWriteBytes: Int = 256 * 1024,
     )
 
     /** 一个 [SessionAction] 分配的 id 对应什么。 */
@@ -115,6 +126,9 @@ class UsbSocketRunner(
             var receivedBytes = 0L
             var lastReceivedAt = 0L
             var videoComplete: ((Exception?) -> List<SessionOutput>)? = null
+            /** 协议栈暂时没有发送缓冲空间时，按 SessionAction.Write 顺序保留的尾部。 */
+            val pendingWrites = java.util.ArrayDeque<ByteArray>()
+            var pendingWriteBytes = 0
         }
 
         /** 一个监听（[SessionAction.Listen]）。 */
@@ -137,8 +151,13 @@ class UsbSocketRunner(
     /** 出向 UDP 的目标（[SessionAction.OpenUdp] 的 remoteHost:remotePort）。 */
     private val remoteUdpTargets = HashMap<Int, Pair<String, Int>>()
 
-    /** 收到的以太网帧（接收线程 → 协议线程）。 */
-    private val inboundFrames = LinkedBlockingQueue<Frame>()
+    /** 收到的以太网帧（接收线程 → 协议线程），容量按帧数和字节数双重限制。 */
+    private val inboundFrameCapacity = options.maxQueuedFrames.coerceAtLeast(1)
+    private val inboundByteCapacity = options.maxQueuedFrameBytes.coerceAtLeast(options.maxFrameBytes)
+    private val inboundFrames = ArrayBlockingQueue<Frame>(inboundFrameCapacity)
+    private val inboundQueueLock = Any()
+    private var inboundQueuedBytes = 0
+    private val inboundBackpressureReported = AtomicBoolean(false)
 
     private val running = AtomicBoolean(true)
     private val terminated = CountDownLatch(1)
@@ -184,11 +203,16 @@ class UsbSocketRunner(
     private val tcpSnapshot = ArrayList<Resource.Tcp>()
     @Volatile private var videoWorker: BoundedVideoWorker? = null
 
-    /** 协议线程组好的 NTB，等 [sendLoop] 写进 USB。 */
-    private val outboundBlocks = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+    /** 协议线程组好的 NTB，等 [sendLoop] 写进 USB；满时保留协议栈队首，不丢旧块。 */
+    private val outboundBlocks = ArrayBlockingQueue<ByteArray>(options.maxQueuedBlocks.coerceAtLeast(1))
+    /** 只在协议线程上读写；表示上一次尝试发送栈队首时出向队列已满。 */
+    private var outboundBlocked = false
     private var sendThread: Thread? = null
-    private val droppedBlocks = AtomicLong()
     private val failedSends = AtomicLong()
+    private val sendStallReported = AtomicBoolean(false)
+    private val rejectedBlocks = AtomicLong()
+    private val outboundOverflowReported = AtomicBoolean(false)
+    private val noPhoneDeferredReported = AtomicBoolean(false)
 
     // ------------------------------------------------------------------ 生命周期
 
@@ -217,7 +241,11 @@ class UsbSocketRunner(
     /** 请求结束会话（非阻塞）。 */
     fun stop() {
         running.set(false)
-        inboundFrames.add(Frame(STOP_MARKER, 0))
+        synchronized(inboundQueueLock) {
+            inboundQueueLock.notifyAll()
+        }
+        // 队列满时不强行挤掉网络帧；runLoop 也会观察 running=false 并退出。
+        inboundFrames.offer(Frame(STOP_MARKER, 0))
     }
 
     /**
@@ -226,7 +254,7 @@ class UsbSocketRunner(
      * 和 [SocketRunner.submit] 同义：上层按当前走的是 TUN 还是用户态协议栈，挑一个执行器投任务即可。
      */
     fun submit(task: (Long) -> List<SessionOutput>) {
-        inboundFrames.add(Frame(STOP_MARKER, 0, task))
+        enqueueTask(task)
     }
 
     fun awaitTermination(timeoutMillis: Long): Boolean {
@@ -240,6 +268,8 @@ class UsbSocketRunner(
         synchronized(lock) {
             if (!started) {
                 started = true
+                running.set(false)
+                synchronized(inboundQueueLock) { inboundQueueLock.notifyAll() }
                 terminated.countDown()
                 return
             }
@@ -263,6 +293,11 @@ class UsbSocketRunner(
             }
         }
         outboundBlocks.clear()
+        synchronized(inboundQueueLock) {
+            inboundFrames.clear()
+            inboundQueuedBytes = 0
+            inboundQueueLock.notifyAll()
+        }
     }
 
     // ------------------------------------------------------------------ 接收线程
@@ -274,8 +309,9 @@ class UsbSocketRunner(
             if (length <= 0) return@DatagramSink
             if (length > options.maxFrameBytes) return@DatagramSink
             framesFromPhone.incrementAndGet()
-            // 复制一份投递：USB 缓冲马上会被下一次读复用。
-            inboundFrames.add(Frame(frame.copyOfRange(offset, offset + length), length))
+            // USB 缓冲马上会被下一次读复用；在取得队列额度后再复制，避免队列满时为每个
+            // 回调额外分配一份原始帧。额度不足时等待协议线程消费，绝不丢掉 TCP 字节。
+            enqueueInbound(frame, offset, length)
         }
         var consecutiveErrors = 0
         var firstErrorAt = 0L
@@ -317,7 +353,8 @@ class UsbSocketRunner(
                     linkLost = true
                     options.log("USB 读连续出错 $consecutiveErrors 次（持续 ${nowMs - firstErrorAt}ms），判定链路断开")
                     running.set(false)
-                    inboundFrames.add(Frame(STOP_MARKER, 0))
+                    synchronized(inboundQueueLock) { inboundQueueLock.notifyAll() }
+                    inboundFrames.offer(Frame(STOP_MARKER, 0))
                     return
                 }
                 try {
@@ -352,6 +389,63 @@ class UsbSocketRunner(
 
     // ------------------------------------------------------------------ 协议线程
 
+    /**
+     * 在接收队列有额度后复制并排入一个原始帧。
+     *
+     * 这是接收线程唯一的等待点；USB 读线程被背压时不再继续从端点取数据，也不会为了
+     * 维持吞吐而丢掉一段可能仍在加密 TCP 流中的字节。等待带超时并检查 [running]，所以
+     * stop/链路错误可以唤醒并收尾。
+     */
+    private fun enqueueInbound(source: ByteArray, offset: Int, length: Int): Boolean {
+        synchronized(inboundQueueLock) {
+            while (running.get() &&
+                (inboundFrames.size >= inboundFrameCapacity ||
+                    inboundQueuedBytes + length > inboundByteCapacity)
+            ) {
+                if (inboundBackpressureReported.compareAndSet(false, true)) {
+                    options.log("incident:transport_inbound_backpressure")
+                }
+                try {
+                    inboundQueueLock.wait(100L)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+            if (!running.get()) return false
+            val copy = source.copyOfRange(offset, offset + length)
+            // The size check and insertion are under the same monitor. The queue is bounded as
+            // a second line of defence; offer cannot fail here unless a stop marker raced us.
+            if (!inboundFrames.offer(Frame(copy, length))) return false
+            inboundQueuedBytes += length
+            return true
+        }
+    }
+
+    /** 按与网络帧相同的 FIFO 顺序排入一个协议任务。 */
+    private fun enqueueTask(task: (Long) -> List<SessionOutput>): Boolean {
+        synchronized(inboundQueueLock) {
+            while (running.get() && inboundFrames.size >= inboundFrameCapacity) {
+                try {
+                    inboundQueueLock.wait(100L)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+            if (!running.get()) return false
+            return inboundFrames.offer(Frame(STOP_MARKER, 0, task))
+        }
+    }
+
+    /** 协议线程取走一个队列项后归还其帧额度。 */
+    private fun releaseInbound(frame: Frame) {
+        synchronized(inboundQueueLock) {
+            if (frame.length > 0) inboundQueuedBytes = (inboundQueuedBytes - frame.length).coerceAtLeast(0)
+            inboundQueueLock.notifyAll()
+        }
+    }
+
     private fun runLoop() {
         try {
             execute(session.start(now()))
@@ -360,9 +454,27 @@ class UsbSocketRunner(
             var maxWork = 0L
             var audioReportedAt = reportedAt
             while (!session.isEnded && running.get()) {
-                val frame = inboundFrames.poll(waitMillis(), TimeUnit.MILLISECONDS)
+                // If a USB OUT queue is full, leave the TCP stack's first packet in place and
+                // do not consume a later raw frame that could generate output behind it. Tasks
+                // are allowed through only when they are already at the FIFO head, so stop/close
+                // remains responsive without reordering control and TCP traffic.
+                val hasOutboundPending = stack.peekOutboundPacket() != null
+                val queuedHead = if (hasOutboundPending) inboundFrames.peek() else null
+                val blockedByOutbound = outboundBlocked && hasOutboundPending && queuedHead?.task == null
+                val frame = if (blockedByOutbound) {
+                    try { Thread.sleep(options.idlePollMillis.coerceAtLeast(1L)) } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                    null
+                } else {
+                    inboundFrames.poll(waitMillis(), TimeUnit.MILLISECONDS)
+                }
                 val workAt = System.nanoTime()
-                if (frame != null) maxQueueWait = maxOf(maxQueueWait, workAt - frame.queuedAtNanos)
+                if (frame != null) {
+                    releaseInbound(frame)
+                    maxQueueWait = maxOf(maxQueueWait, workAt - frame.queuedAtNanos)
+                }
                 if (!running.get() && (frame == null || (frame.length == 0 && frame.task == null))) break
                 if (frame != null) {
                     val task = frame.task
@@ -418,6 +530,7 @@ class UsbSocketRunner(
                 options.log("等待视频解包线程退出被中断，按实际线程状态判断收尾")
             } finally {
                 running.set(false)
+                synchronized(inboundQueueLock) { inboundQueueLock.notifyAll() }
                 videoWorker?.close()
                 terminated.countDown()
             }
@@ -484,6 +597,7 @@ class UsbSocketRunner(
     private fun tick() {
         val nowMillis = now()
         stack.onTick(nowMillis)
+        flushPendingWrites(nowMillis)
         checkPendingConnects(nowMillis)
         drainStack(nowMillis)
     }
@@ -491,7 +605,7 @@ class UsbSocketRunner(
     /** 把协议栈攒下的输出全部送出去，并把收到的数据交给会话。 */
     private fun drainStack(nowMillis: Long) {
         // 1. 栈里待发的 IP 包 → 加以太网头发出去。
-        for (packet in stack.takeOutboundPackets()) sendIpPacket(packet)
+        drainOutboundPackets()
 
         // 2. 新完成的入向连接 → 通知会话"accept 到一条"。
         while (true) {
@@ -522,6 +636,25 @@ class UsbSocketRunner(
             val id = findTcpId(closed.tuple) ?: continue
             val resource = synchronized(lock) { resources[id] } as? Resource.Tcp ?: continue
             notifyTcpClosed(resource, closed.reason, nowMillis)
+        }
+        // read() may have emitted a window-update ACK while delivering data above.
+        drainOutboundPackets()
+    }
+
+    /**
+     * 以协议栈队首为准把 IPv4 包交给有限的 USB FIFO。
+     *
+     * 成功后才从栈中移除；如果 USB FIFO 满，队首仍留在栈里，下一轮重试。这样既不丢
+     * 加密 TCP 字节，也不需要协议线程等待 [NtbPort.send]。
+     */
+    private fun drainOutboundPackets() {
+        outboundBlocked = false
+        while (true) {
+            val packet = stack.peekOutboundPacket() ?: return
+            when (sendIpPacket(packet)) {
+                SendResult.SENT, SendResult.DROPPED -> stack.removeOutboundPacket()
+                SendResult.DEFERRED -> return
+            }
         }
     }
 
@@ -659,19 +792,35 @@ class UsbSocketRunner(
     // ------------------------------------------------------------------ 发送
 
     /** 把一个 IPv4 包加以太网头发出去。 */
-    private fun sendIpPacket(packet: ByteArray) {
+    private enum class SendResult { SENT, DEFERRED, DROPPED }
+
+    private fun sendIpPacket(packet: ByteArray): SendResult {
         // 在包前面腾出以太网头的位置，让 EthernetEndpoint 填。
         val framed = ByteArray(Ethernet.HEADER_LENGTH + packet.size)
         System.arraycopy(packet, 0, framed, Ethernet.HEADER_LENGTH, packet.size)
-        when (endpoint.wrapForPhone(framed, Ethernet.HEADER_LENGTH, packet.size)) {
+        return when (endpoint.wrapForPhone(framed, Ethernet.HEADER_LENGTH, packet.size)) {
             EthernetEndpoint.Outbound.WRAPPED -> {
+                noPhoneDeferredReported.set(false)
                 val length = endpoint.frameLength(framed, Ethernet.HEADER_LENGTH)
-                sendEthernetFrame(framed, 0, length)
+                if (length <= 0 || length > options.maxFrameBytes) {
+                    options.log("出向帧长度非法（$length），已丢弃")
+                    SendResult.DROPPED
+                } else {
+                    val blockLength = Ntb16.blockLength(link.outLayout, length, link.zlpPacketSize)
+                    if (blockLength > link.maxOutBlockLength) {
+                        options.log("帧太长，组出来的 NTB 超过手机能收的上限（$length 字节 → $blockLength），已丢弃")
+                        SendResult.DROPPED
+                    } else if (sendEthernetFrame(framed, 0, length)) SendResult.SENT else SendResult.DEFERRED
+                }
             }
             EthernetEndpoint.Outbound.NO_PHONE_YET ->
-                options.log("还不知道手机的 MAC，丢弃一个出向包")
+                SendResult.DEFERRED.also {
+                    if (noPhoneDeferredReported.compareAndSet(false, true)) {
+                        options.log("还不知道手机的 MAC，暂缓一个出向包")
+                    }
+                }
             EthernetEndpoint.Outbound.DROPPED ->
-                options.log("出向包格式不对，已丢弃")
+                SendResult.DROPPED.also { options.log("出向包格式不对，已丢弃") }
         }
     }
 
@@ -685,27 +834,37 @@ class UsbSocketRunner(
      * **写 USB 不在协议线程上做**：`bulkTransfer` 是同步的，OUT 端点一忙（手机收得慢、端点 NAK）
      * 就要等到超时才返回。以前它直接在这里调，整个协议线程跟着停——读帧、推进栈、跑保活全停，
      * 表现就是画面卡住不跟手，停够 10 秒保活判死、连接自己断掉。现在只组帧入队，由 [sendLoop]
-     * 那条线程去写；队列有上限，积压到上限说明链路真堵了，丢掉最老的帧（投屏丢帧比卡死好）。
+     * 那条线程去写；队列满时保留协议栈的队首，等待下轮腾出空间，绝不删除已经排队的旧块。
      */
-    private fun sendEthernetFrame(frame: ByteArray, offset: Int, length: Int) {
-        if (length <= 0 || length > options.maxFrameBytes) return
+    private fun sendEthernetFrame(frame: ByteArray, offset: Int, length: Int): Boolean {
+        if (length <= 0 || length > options.maxFrameBytes) return false
         val layout = link.outLayout
         val block = Ntb16.blockLength(layout, length, link.zlpPacketSize)
         if (block > link.maxOutBlockLength) {
             options.log("帧太长，组出来的 NTB 超过手机能收的上限（$length 字节 → $block），已丢弃")
-            return
+            return false
         }
         val buffer = ByteArray(block)
         System.arraycopy(frame, offset, buffer, layout.datagramOffset, length)
-        synchronized(sendLock) {
-            Ntb16.frameInPlace(buffer, layout, length, sequence.getAndIncrement(), link.zlpPacketSize)
+        // 队列满时不阻塞、不丢队首；调用方会保留协议栈里的当前包，下一轮重试。
+        val queued = synchronized(sendLock) {
+            val number = sequence.get()
+            Ntb16.frameInPlace(buffer, layout, length, number, link.zlpPacketSize)
+            if (outboundBlocks.offer(buffer)) {
+                sequence.incrementAndGet()
+                true
+            } else false
         }
-        // 队列满就丢最老的：协议线程绝不能因为发送而阻塞。
-        while (outboundBlocks.size >= options.maxQueuedBlocks) {
-            outboundBlocks.poll() ?: break
-            droppedBlocks.incrementAndGet()
+        if (!queued) {
+            rejectedBlocks.incrementAndGet()
+            outboundBlocked = true
+            if (outboundOverflowReported.compareAndSet(false, true)) {
+                options.log("incident:transport_outbound_overflow")
+                options.log("USB 出向队列已满，保持 TCP/控制包 FIFO，等待发送线程腾出空间")
+            }
+            return false
         }
-        outboundBlocks.add(buffer)
+        return true
     }
 
     /**
@@ -720,20 +879,32 @@ class UsbSocketRunner(
             } catch (e: InterruptedException) {
                 return
             } ?: continue
-            val ok = try {
-                link.send(block, block.size, SEND_TIMEOUT_MILLIS)
-            } catch (e: Exception) {
-                options.log("发帧出错：${describe(e)}")
-                false
-            }
-            if (ok) {
-                framesToPhone.incrementAndGet()
-            } else {
-                // 发送失败按次记太吵（链路抖动时会连成串），每 50 次记一条。
-                if (failedSends.incrementAndGet() % 50L == 1L) {
-                    options.log("发帧失败（${block.size} 字节），已丢弃；累计失败 ${failedSends.get()} 次")
+            var sent = false
+            while (running.get() && !sent) {
+                sent = try {
+                    link.send(block, block.size, SEND_TIMEOUT_MILLIS)
+                } catch (e: Exception) {
+                    options.log("发帧出错：${describe(e)}")
+                    false
+                }
+                if (!sent) {
+                    // 保留当前队首并重试；后续块不能越过它，避免 TCP/控制包乱序或静默丢失。
+                    val failures = failedSends.incrementAndGet()
+                    if (failures >= 50L && sendStallReported.compareAndSet(false, true)) {
+                        options.log("incident:transport_send_stall")
+                    }
+                    if (failures % 50L == 1L) {
+                        options.log("发帧失败（${block.size} 字节），保持队首重试；累计失败 $failures 次")
+                    }
+                    try {
+                        Thread.sleep(SEND_RETRY_BACKOFF_MILLIS)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return
+                    }
                 }
             }
+            if (sent) framesToPhone.incrementAndGet()
         }
     }
 
@@ -792,7 +963,59 @@ class UsbSocketRunner(
 
     private fun write(action: SessionAction.Write) {
         val resource = synchronized(lock) { resources[action.id] } as? Resource.Tcp ?: return
-        stack.writeTcp(resource.tuple, action.bytes, 0, action.bytes.size, now())
+        if (action.bytes.isEmpty()) return
+        if (resource.pendingWrites.isNotEmpty()) {
+            queuePendingWrite(resource, action.bytes)
+            return
+        }
+        val nowMillis = now()
+        val accepted = stack.writeTcp(resource.tuple, action.bytes, 0, action.bytes.size, nowMillis)
+        if (accepted < action.bytes.size) {
+            queuePendingWrite(resource, action.bytes.copyOfRange(accepted.coerceAtLeast(0), action.bytes.size))
+        }
+    }
+
+    /**
+     * 把一次没有被 TCP 发送缓冲完全接受的 Write 保存在该连接自己的 FIFO 中。
+     *
+     * SessionAction.Write 是线上字节流的一部分，不能像视频帧那样丢掉尾部；但协议线程
+     * 也不能为了等 ACK 而阻塞。下一次 tick 在 ACK 释放空间后继续写入。
+     */
+    private fun queuePendingWrite(resource: Resource.Tcp, bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        if (resource.pendingWriteBytes + bytes.size > options.maxPendingWriteBytes) {
+            options.log("incident:transport_write_backpressure")
+            options.log("TCP 发送缓冲已满，保留字节超过上限（${options.maxPendingWriteBytes}），结束连接")
+            // 超过上限时不再接受更多线上字节；显式交给会话处理错误，避免静默截断。
+            execute(session.onIoError(resource.id, "TCP 发送缓冲已满", now()))
+            return
+        }
+        resource.pendingWrites.addLast(bytes)
+        resource.pendingWriteBytes += bytes.size
+    }
+
+    /** 在 ACK 到达后按连接及每条连接内部 FIFO 继续发送暂存尾部。 */
+    private fun flushPendingWrites(nowMillis: Long) {
+        val resourcesSnapshot = synchronized(lock) {
+            resources.values.filterIsInstance<Resource.Tcp>().toList()
+        }
+        for (resource in resourcesSnapshot) {
+            while (resource.pendingWrites.isNotEmpty()) {
+                val bytes = resource.pendingWrites.peekFirst() ?: break
+                val accepted = stack.writeTcp(resource.tuple, bytes, 0, bytes.size, nowMillis)
+                if (accepted <= 0) break
+                if (accepted == bytes.size) {
+                    resource.pendingWrites.removeFirst()
+                    resource.pendingWriteBytes -= bytes.size
+                } else {
+                    val rest = bytes.copyOfRange(accepted, bytes.size)
+                    resource.pendingWrites.removeFirst()
+                    resource.pendingWrites.addFirst(rest)
+                    resource.pendingWriteBytes -= accepted
+                    break
+                }
+            }
+        }
     }
 
     private fun openUdp(action: SessionAction.OpenUdp) {
@@ -818,7 +1041,7 @@ class UsbSocketRunner(
         }
         val address = ipv4ToInt(target.first) ?: return
         stack.sendUdp(address, target.second, resource.port, action.bytes)
-        for (packet in stack.takeOutboundPackets()) sendIpPacket(packet)
+        drainOutboundPackets()
     }
 
     private fun closeResource(id: Int) {
@@ -862,6 +1085,9 @@ class UsbSocketRunner(
     companion object {
         /** 发一块 NTB 的超时（毫秒）。 */
         private const val SEND_TIMEOUT_MILLIS = 1_000
+
+        /** 失败的整块写在发送线程上重试前稍作退避，保持队首而不忙等。 */
+        private const val SEND_RETRY_BACKOFF_MILLIS = 20L
 
         /** 结束标记：一个长度为 0 的"帧"。 */
         private val STOP_MARKER = ByteArray(0)

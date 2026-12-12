@@ -227,6 +227,27 @@ class UserSpaceStackTest {
     }
 
     @Test
+    fun `读取应用数据后通过 ACK 重新打开接收窗口`() {
+        val stack = UserSpaceStack(
+            carIp,
+            UserSpaceStack.Options(sendBufferBytes = 8192, receiveBufferBytes = 8),
+        )
+        val connection = established(stack)
+        val data = ByteArray(8) { (it + 1).toByte() }
+        val packet = tcpPacket(50000, 8000, 1001, 1001, TcpHeader.FLAG_ACK, data, window = 8)
+        stack.onIpv4Packet(packet, 0, packet.size, 20)
+        val full = parse(stack.takeOutboundPackets().single())
+        assertEquals(0, full.header.window, "未读数据应占满通告窗口")
+
+        val read = ByteArray(4)
+        assertEquals(4, connection.read(read))
+        stack.onTick(21)
+        val reopened = parse(stack.takeOutboundPackets().single())
+        assertEquals(4, reopened.header.window, "应用读取后 ACK 应通告释放出的空间")
+        assertEquals(1009, reopened.header.ack)
+    }
+
+    @Test
     fun `本机写数据后能发出合法包`() {
         val stack = newStack()
         val connection = established(stack)

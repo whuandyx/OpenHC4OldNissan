@@ -20,10 +20,10 @@ class TcpConnectionTest {
     private val localPort = 8000
     private val remotePort = 50000
 
-    private fun newConnection(iss: Int = 1000): TcpConnection = TcpConnection(
+    private fun newConnection(iss: Int = 1000, receiveBufferBytes: Int = 8192): TcpConnection = TcpConnection(
         TcpTuple(localIp, localPort, remoteIp, remotePort),
         iss,
-        TcpConnection.Options(sendBufferBytes = 8192, receiveBufferBytes = 8192, mss = 1460),
+        TcpConnection.Options(sendBufferBytes = 8192, receiveBufferBytes = receiveBufferBytes, mss = 1460),
     )
 
     /** 构造一个 TCP 段（只有头，无选项）。 */
@@ -104,8 +104,12 @@ class TcpConnectionTest {
     // ---------------------------------------------------------------- 数据收发
 
     /** 把连接推进到 ESTABLISHED。 */
-    private fun established(iss: Int = 1000, peerSeq: Int = 5000): TcpConnection {
-        val connection = newConnection(iss)
+    private fun established(
+        iss: Int = 1000,
+        peerSeq: Int = 5000,
+        receiveBufferBytes: Int = 8192,
+    ): TcpConnection {
+        val connection = newConnection(iss, receiveBufferBytes)
         connection.listen()
         val (syn, synLen) = synWithMss(seq = peerSeq)
         connection.onSegment(syn, 0, synLen, 0)
@@ -151,6 +155,34 @@ class TcpConnectionTest {
         assertEquals(10, inbound[0].size, "两段连成一串共 10 字节")
         assertEquals(1, inbound[0][0].toInt())
         assertEquals(10, inbound[0][9].toInt())
+    }
+
+    @Test
+    fun `未读取的连续数据占用窗口且读取后重新通告空间`() {
+        val connection = established(receiveBufferBytes = 8)
+        val first = ByteArray(8) { (it + 1).toByte() }
+        val (segment, length) = segment(5001, 1001, TcpHeader.FLAG_ACK, first, window = 8)
+        connection.onSegment(segment, 0, length, 20)
+        connection.takeOutgoing()
+
+        assertEquals(8, connection.bufferedForWindow(), "已交付但未读取的字节仍应占满接收窗口")
+        assertEquals(8, connection.availableToRead())
+
+        // 缓冲里全是连续未读数据时，不能为了新段删除旧字节。
+        val (extra, extraLength) = segment(5009, 1001, TcpHeader.FLAG_ACK, byteArrayOf(9), window = 8)
+        connection.onSegment(extra, 0, extraLength, 21)
+        assertEquals(8, connection.availableToRead(), "零窗口下的新段只能等待重传")
+
+        val read = ByteArray(4)
+        assertEquals(4, connection.read(read))
+        assertTrue(read.contentEquals(first.copyOfRange(0, 4)))
+        assertEquals(4, connection.bufferedForWindow(), "应用读取后窗口空间应立即恢复")
+        val windowUpdate = connection.takeOutgoing().last()
+        assertEquals(5009, windowUpdate.ack)
+
+        val rest = ByteArray(8)
+        assertEquals(4, connection.read(rest))
+        assertTrue(rest.copyOfRange(0, 4).contentEquals(first.copyOfRange(4, 8)))
     }
 
     @Test

@@ -129,7 +129,6 @@ class TcpConnection(
     private var closeRequested = false
 
     private val out = ArrayList<OutgoingSegment>()
-    private val inbound = ArrayList<ByteArray>()
 
     var finished = false
         private set
@@ -147,15 +146,14 @@ class TcpConnection(
     /** 被动连接只允许向上层交付一次；连接对象销毁后标记随之释放。 */
     internal var acceptedByApplication: Boolean = false
 
-    /** 接收缓冲里已收到但还没被取走的字节数，用于计算通告窗口。 */
+    /** 接收缓冲里已收到但还没被上层取走的字节数，用于计算通告窗口。 */
     fun bufferedForWindow(): Int = receiveBuffer.bufferedBytes()
 
     /** 对端是否已发来 FIN。 */
-    val peerFinReceived: Boolean get() = state == TcpState.CLOSE_WAIT || state == TcpState.LAST_ACK ||
-        state == TcpState.TIME_WAIT || (state == TcpState.FIN_WAIT_1 && peerFinArrived) ||
-        (state == TcpState.FIN_WAIT_2 && peerFinArrived)
+    val peerFinReceived: Boolean get() = peerFinArrived
 
     private var peerFinArrived = false
+    private var peerFinSeq: Int? = null
 
     // ------------------------------------------------------------------ 上层接口
 
@@ -190,26 +188,17 @@ class TcpConnection(
     /**
      * 上层读数据，返回读到的字节数（0 表示暂时没有）。
      *
-     * 数据在 [deliverToApp] 时已经从接收缓冲搬进 [inbound] 队列，所以这里消费的是那个队列，
-     * **不能再去 receiveBuffer 取**——那里已经被取空了。
+     * 未读数据一直留在有限的 [receiveBuffer] 中，直到调用方真正取走。这样 TCP 通告窗口会
+     * 同时覆盖乱序缓存和已经按序到达、但还没被应用消费的字节，不会因为一个无界的应用队列
+     * 被填满而继续向手机宣称有空间。
      */
     fun read(out: ByteArray): Int {
-        var written = 0
-        while (written < out.size && inbound.isNotEmpty()) {
-            val head = inbound[0]
-            val count = minOf(head.size, out.size - written)
-            System.arraycopy(head, 0, out, written, count)
-            written += count
-            if (count == head.size) {
-                inbound.removeAt(0)
-            } else {
-                inbound[0] = head.copyOfRange(count, head.size)
-            }
-        }
-        return written
+        val count = receiveBuffer.drain(out, 0, out.size)
+        if (count > 0) emitAck()
+        return count
     }
 
-    /** 还有多少已收到但没被上层取走的字节（接收缓冲 + 已交付队列）。 */
+    /** 还有多少已收到但没被上层取走的字节。 */
     fun availableToRead(): Int = Seq.minus(receiveBuffer.rcvNxt, receiveBuffer.delivered)
 
     /**
@@ -235,10 +224,12 @@ class TcpConnection(
 
     /** 上层取走已收到的数据块。 */
     fun takeInbound(): List<ByteArray> {
-        if (inbound.isEmpty()) return emptyList()
-        val copy = ArrayList(inbound)
-        inbound.clear()
-        return copy
+        val available = availableToRead()
+        if (available <= 0) return emptyList()
+        val bytes = ByteArray(available)
+        val count = receiveBuffer.drain(bytes, 0, bytes.size)
+        if (count <= 0) return emptyList()
+        return listOf(if (count == bytes.size) bytes else bytes.copyOf(count))
     }
 
     // ------------------------------------------------------------------ 收包
@@ -354,38 +345,44 @@ class TcpConnection(
     private fun handleData(
         header: TcpHeader, segment: ByteArray, payloadOffset: Int, payloadLength: Int, now: Long,
     ) {
+        // Once FIN has been accepted, the sequence space after it is no longer part of this
+        // receive stream. Duplicates are still answered below, but new post-FIN bytes must not
+        // consume receive-buffer capacity.
+        if (peerFinArrived) {
+            emitAck()
+            return
+        }
         val advanced = receiveBuffer.receive(header.seq, segment, payloadOffset, payloadLength)
         if (advanced > 0) deliverToApp()
         // 无论有没有新数据都要回 ACK：乱序段要让对方知道我们期望的序号，重复段也要回应。
         emitAck()
     }
 
-    /** 把接收缓冲里的连续数据取出来，放进等上层读取的队列。 */
+    /**
+     * 保留为状态机内的明确边界。数据不能在这里搬到另一个无界队列；[read] 才是唯一的
+     * 消费点，TCP 窗口也随之重新打开。
+     */
     private fun deliverToApp() {
-        // 注意用接收缓冲自己的可用量，不能用 availableToRead（那是含队列的总量）。
-        val available = Seq.minus(receiveBuffer.rcvNxt, receiveBuffer.delivered)
-        if (available <= 0) return
-        val chunk = ByteArray(available)
-        val count = receiveBuffer.drain(chunk, 0, chunk.size)
-        if (count > 0) inbound.add(if (count == chunk.size) chunk else chunk.copyOf(count))
+        // Intentionally empty. Keeping data in ReceiveBuffer is what makes the receive window
+        // reflect bytes already delivered to the protocol boundary but not yet consumed by it.
     }
 
     /** 处理 FIN。 */
     private fun handleFin(header: TcpHeader, payloadLength: Int, now: Long) {
         val finSeq = header.seq + payloadLength
-        // 已经收过这个 FIN 了：只回 ACK。
-        if (Seq.atOrAfter(receiveBuffer.rcvNxt, finSeq + 1)) {
+        // 已经收过 FIN 了：只回 ACK。
+        if (peerFinArrived) {
             emitAck()
             return
         }
-        // FIN 之前可能有数据，接收缓冲要能接上：把它推进到 finSeq。
+        // FIN 之前可能有数据，接收缓冲要能接上：只有连续收到 finSeq 才能确认 FIN。
         if (Seq.before(receiveBuffer.rcvNxt, finSeq)) {
             // 有数据空洞，先只回 ACK，等数据补齐后再处理 FIN（对方会重传 FIN）。
             emitAck()
             return
         }
         peerFinArrived = true
-        receiveBuffer.reset(finSeq + 1)
+        peerFinSeq = finSeq
         emitAck()
 
         when (state) {
@@ -458,8 +455,11 @@ class TcpConnection(
 
     /** 发纯 ACK。 */
     private fun emitAck() {
-        out.add(OutgoingSegment(sendBuffer.nxt, receiveBuffer.rcvNxt, FLAG_ACK, EMPTY, 0))
+        out.add(OutgoingSegment(sendBuffer.nxt, acknowledgedReceiveSequence(), FLAG_ACK, EMPTY, 0))
     }
+
+    /** 当前能够确认到的接收序号；FIN 占用一个序号，但不应清空尚未读取的数据。 */
+    private fun acknowledgedReceiveSequence(): Int = peerFinSeq?.plus(1) ?: receiveBuffer.rcvNxt
 
     /** 发 RST。 */
     private fun emitReset(header: TcpHeader, payloadLength: Int, now: Long) {
@@ -479,7 +479,7 @@ class TcpConnection(
         localFinSeq = sendBuffer.nxt
         val seq = sendBuffer.nxt
         sendBuffer.reserveSequence(1)
-        out.add(OutgoingSegment(seq, receiveBuffer.rcvNxt, FLAG_FIN or FLAG_ACK, EMPTY, 0))
+        out.add(OutgoingSegment(seq, acknowledgedReceiveSequence(), FLAG_FIN or FLAG_ACK, EMPTY, 0))
         when (state) {
             TcpState.ESTABLISHED -> state = TcpState.FIN_WAIT_1
             TcpState.CLOSE_WAIT -> state = TcpState.LAST_ACK
@@ -507,7 +507,7 @@ class TcpConnection(
             out.add(
                 OutgoingSegment(
                     sendBuffer.nxt,
-                    receiveBuffer.rcvNxt,
+                    acknowledgedReceiveSequence(),
                     FLAG_ACK or FLAG_PSH,
                     if (copied == count) payload else payload.copyOf(copied),
                     copied,
@@ -558,7 +558,7 @@ class TcpConnection(
                 retransmitOldest()
             }
             localFinSent ->
-                out.add(OutgoingSegment(localFinSeq, receiveBuffer.rcvNxt, FLAG_FIN or FLAG_ACK, EMPTY, 0))
+                out.add(OutgoingSegment(localFinSeq, acknowledgedReceiveSequence(), FLAG_FIN or FLAG_ACK, EMPTY, 0))
         }
         retransmitAtMillis = nowMillis + currentRto
         return true
@@ -574,7 +574,7 @@ class TcpConnection(
         out.add(
             OutgoingSegment(
                 sendBuffer.nxt,
-                receiveBuffer.rcvNxt,
+                acknowledgedReceiveSequence(),
                 FLAG_ACK or FLAG_PSH,
                 if (copied == count) payload else payload.copyOf(copied),
                 copied,
