@@ -1363,7 +1363,14 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context,
             context.getString(R.string.settings_group_diagnostic),
             showTitle = !railMode,
-            rows = listOf(enabledRow, view, export, saveAs, share, bluetooth, clear),
+            rows = listOf(enabledRow, view, export, saveAs, share,
+                settingsRow(context, "标记故障现场", "发生爆音、无声或卡顿后点此，后台封存故障前后日志和系统状态",
+                    actionButton(context, "标记故障") {
+                        if (io.github.gcbond.openhc.settings.DiagnosticLog.isEnabled()) {
+                            io.github.gcbond.openhc.settings.DiagnosticLog.incident("manual")
+                            Toast.makeText(context, "已请求封存现场；连续触发会限频", Toast.LENGTH_SHORT).show()
+                        } else Toast.makeText(context, "请先开启记录连接日志", Toast.LENGTH_SHORT).show()
+                    }), bluetooth, clear),
         )
     }
 
@@ -1406,8 +1413,9 @@ internal class SettingsView(context: Context) : ScrollView(context) {
 
     /** 「导出日志」：直接写到固定的 /sdcard/OpenHC/，不弹任何界面。 */
     private fun exportDiagnosticLog() {
-        val message = io.github.gcbond.openhc.settings.LogExport.saveToLegacyDir(context)
-        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        io.github.gcbond.openhc.settings.LogExport.runAsync(context) {
+            io.github.gcbond.openhc.settings.LogExport.saveToLegacyDir(context)
+        }
     }
 
     /**
@@ -1424,24 +1432,23 @@ internal class SettingsView(context: Context) : ScrollView(context) {
 
     /** 应用自带的目录选择器：没有系统文件选择器时用。 */
     private fun chooseFolderAndSave() {
-        val volumes = io.github.gcbond.openhc.settings.LogExport.writableVolumes(context)
-        if (volumes.isEmpty()) {
-            Toast.makeText(context, R.string.settings_log_save_as_unavailable, Toast.LENGTH_LONG).show()
-            return
-        }
-        val labels = volumes.map { "${it.label}\n${it.dir.absolutePath}" }.toTypedArray()
-        android.app.AlertDialog.Builder(context)
-            .setTitle(R.string.settings_log_save_as)
-            .setItems(labels) { _, which ->
-                val volume = volumes[which]
-                Toast.makeText(
-                    context,
-                    io.github.gcbond.openhc.settings.LogExport.saveToVolume(context, volume),
-                    Toast.LENGTH_LONG,
-                ).show()
+        io.github.gcbond.openhc.settings.LogExport.findVolumes(context) { volumes ->
+            if (volumes.isEmpty()) {
+                Toast.makeText(context, R.string.settings_log_save_as_unavailable, Toast.LENGTH_LONG).show()
+                return@findVolumes
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            val labels = volumes.map { "${it.label}\n${it.dir.absolutePath}" }.toTypedArray()
+            android.app.AlertDialog.Builder(context)
+                .setTitle(R.string.settings_log_save_as)
+                .setItems(labels) { _, which ->
+                    val volume = volumes[which]
+                    io.github.gcbond.openhc.settings.LogExport.runAsync(context) {
+                        io.github.gcbond.openhc.settings.LogExport.saveToVolume(context, volume)
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
     }
 
     private fun openDiagnosticLog() {

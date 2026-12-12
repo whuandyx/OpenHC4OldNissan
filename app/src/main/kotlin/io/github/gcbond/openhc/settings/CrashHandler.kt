@@ -65,7 +65,7 @@ object CrashHandler {
         // 不受开关影响：这是唯一一次拿到崩溃现场的机会。
         DiagnosticLog.appendAlways(TAG, text)
         // logcat 也打一份，adb 连着时不用导出文件就能看到。
-        Log.e(TAG, text)
+        Log.e(TAG, io.github.gcbond.openhc.diagnostics.DiagnosticText.redact(text))
     }
 
     /** 崩溃日志的正文：一段摘要 + 完整堆栈。 */

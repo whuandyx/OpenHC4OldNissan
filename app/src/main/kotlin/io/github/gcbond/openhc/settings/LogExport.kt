@@ -43,7 +43,7 @@ object LogExport {
     /** 「另存为」的 intent，[canSaveToChosenFolder] 和 [launchSave] 共用。 */
     private fun saveIntent(): Intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
-        type = "text/plain"
+        type = "application/zip"
         putExtra(Intent.EXTRA_TITLE, DiagnosticLog.exportName())
     }
 
@@ -82,7 +82,7 @@ object LogExport {
     }
 
     /** 一个能写的存储位置：给车主看的名字 + 实际路径。 */
-    class Volume(val label: String, val dir: File)
+    class Volume(val label: String, val dir: File, val usb: Boolean = false)
 
     /**
      * 列出车机上所有「真的能写进去」的存储位置，给没有系统文件选择器的车机用。
@@ -102,6 +102,19 @@ object LogExport {
         candidates += context.getString(R.string.settings_log_volume_usb) to File("/storage/usbotg")
         candidates += context.getString(R.string.settings_log_volume_usb) to File("/storage/usbhost1")
         candidates += context.getString(R.string.settings_log_volume_usb) to File("/storage/udisk")
+        for (path in listOf("/mnt/udisk", "/mnt/usb_storage", "/mnt/usbhost1", "/mnt/usbotg")) {
+            candidates += context.getString(R.string.settings_log_volume_usb) to File(path)
+        }
+        // 老 ROM 的实际 USB 挂载点常带分区子目录，从有界 mount 表补充，不扫描整盘。
+        val mounts = try {
+            File("/proc/mounts").inputStream().use { input ->
+                val bytes = ByteArray(64 * 1024); val count = input.read(bytes)
+                if (count > 0) String(bytes, 0, count, Charsets.UTF_8) else ""
+            }
+        } catch (_: Exception) { "" }
+        val usbMounts = usbMountPaths(mounts)
+        for (path in usbMounts) candidates += context.getString(R.string.settings_log_volume_usb) to File(path)
+        val usbRoots = usbMounts.mapNotNull { try { File(it).canonicalPath } catch (_: IOException) { null } }
         // 有些车机把外置卡挂在自己的目录下，跟着主存储走。
         candidates += context.getString(R.string.settings_log_volume_sdcard) to File(primary, "external_sd")
 
@@ -114,14 +127,28 @@ object LogExport {
             }
             if (!seen.add(canonical)) return@mapNotNull null
             if (!writable(dir)) return@mapNotNull null
-            Volume(label, dir)
+            val usb = label == context.getString(R.string.settings_log_volume_usb) && isOnUsbMount(canonical, usbRoots)
+            // 可写的空挂载目录不等于插着U盘；一键导出只选择 mount 表已确认的USB卷。
+            Volume(if (label == context.getString(R.string.settings_log_volume_usb) && !usb) "$label（挂载未确认）" else label, dir, usb)
         }
     }
+
+    internal fun isOnUsbMount(path: String, roots: List<String>): Boolean =
+        roots.any { path == it || path.startsWith(it.trimEnd('/') + "/") }
+
+    internal fun usbMountPaths(mounts: String): List<String> = mounts.lineSequence().mapNotNull { line ->
+        val fields = line.trim().split(Regex("\\s+"))
+        val raw = fields.getOrNull(1) ?: return@mapNotNull null
+        val path = raw.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
+        val lower = path.lowercase(java.util.Locale.US)
+        if ((lower.startsWith("/mnt/") || lower.startsWith("/storage/")) &&
+            (lower.contains("usb") || lower.contains("udisk")) && !path.contains("/../")) path else null
+    }.distinct().take(16).toList()
 
     /** 这个目录是不是真的能写（不只是存在）。 */
     private fun writable(dir: File): Boolean = try {
         if (dir.isDirectory) {
-            val probe = File(dir, ".openhc-write-test")
+            val probe = File.createTempFile(".openhc-write-test-", ".tmp", dir)
             probe.writeText("1")
             probe.delete()
             true
@@ -139,14 +166,12 @@ object LogExport {
      * 返回给用户看的一句话。
      */
     fun saveToVolume(context: Context, volume: Volume): String {
-        val text = DiagnosticLog.snapshot()
-        if (text.isEmpty()) return context.getString(R.string.log_export_empty)
         return try {
             val dir = File(volume.dir, LEGACY_DIR)
             if (!dir.exists() && !dir.mkdirs()) return context.getString(R.string.log_export_failed, "建不了目录 ${dir.absolutePath}")
             val target = File(dir, DiagnosticLog.exportName())
-            target.writeText(text, Charsets.UTF_8)
-            context.getString(R.string.log_export_done, target.absolutePath)
+            DiagnosticLog.exportZip(target)
+            context.getString(R.string.log_export_done, "${target.absolutePath}（${target.length() / 1024} KiB）")
         } catch (e: IOException) {
             context.getString(R.string.log_export_failed, e.message ?: e.javaClass.simpleName)
         } catch (e: SecurityException) {
@@ -158,15 +183,14 @@ object LogExport {
     fun finishSave(context: Context, uri: Uri?): String {
         if (uri == null) return context.getString(R.string.log_export_cancelled)
         return try {
-            val written = context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                val text = DiagnosticLog.snapshot()
-                if (text.isEmpty()) return@use 0L
-                val bytes = text.toByteArray(Charsets.UTF_8)
-                out.write(bytes)
-                out.flush()
-                bytes.size.toLong()
-            } ?: 0L
-            if (written == 0L) context.getString(R.string.log_export_empty) else context.getString(R.string.log_export_done, friendlyName(uri))
+            val copy = cacheZip(context)
+            try {
+                val written = context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                    copy.inputStream().use { it.copyTo(out) }.also { out.flush() }
+                } ?: throw IOException("无法打开目标文件")
+                check(written > 0) { "诊断包为空" }
+                context.getString(R.string.log_export_done, "${friendlyName(uri)}（${copy.length() / 1024} KiB）")
+            } finally { copy.delete() }
         } catch (e: IOException) {
             context.getString(R.string.log_export_failed, e.message ?: e.javaClass.simpleName)
         } catch (e: SecurityException) {
@@ -184,16 +208,15 @@ object LogExport {
      */
     @Suppress("DEPRECATION")
     fun saveToLegacyDir(context: Context): String {
-        val text = DiagnosticLog.snapshot()
-        if (text.isEmpty()) return context.getString(R.string.log_export_empty)
+        writableVolumes(context).firstOrNull { it.usb }?.let { return saveToVolume(context, it) }
         return try {
             val root = Environment.getExternalStorageDirectory()
             if (root == null) return context.getString(R.string.log_export_failed, "读不到外置存储")
             val dir = File(root, LEGACY_DIR)
             if (!dir.exists() && !dir.mkdirs()) return context.getString(R.string.log_export_failed, "建不了目录 ${dir.absolutePath}")
             val target = File(dir, DiagnosticLog.exportName())
-            target.writeText(text, Charsets.UTF_8)
-            context.getString(R.string.log_export_done, target.absolutePath)
+            DiagnosticLog.exportZip(target)
+            context.getString(R.string.log_export_done, "${target.absolutePath}（${target.length() / 1024} KiB）")
         } catch (e: IOException) {
             context.getString(R.string.log_export_failed, e.message ?: e.javaClass.simpleName)
         } catch (e: SecurityException) {
@@ -205,42 +228,68 @@ object LogExport {
      * 分享：把日志复制一份到缓存目录，用 FileProvider 生成可授权的 uri，拉起系统分享面板。
      * 返回 false 表示没有可用的分享目标（或复制失败），调用方提示用户。
      */
+    private val executor = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "OpenHC-DiagnosticExport").apply { isDaemon = true } }
+    private val busy = java.util.concurrent.atomic.AtomicBoolean()
+    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    fun runAsync(context: Context, work: () -> String) {
+        if (!busy.compareAndSet(false, true)) {
+            Toast.makeText(context, "诊断包正在导出，请稍候", Toast.LENGTH_SHORT).show(); return
+        }
+        Toast.makeText(context, "正在整理诊断包，故障采集可能需要十几秒", Toast.LENGTH_SHORT).show()
+        executor.execute {
+            val result = try { work() } catch (e: Exception) { context.getString(R.string.log_export_failed, e.message ?: e.javaClass.simpleName) }
+            busy.set(false)
+            main.post { Toast.makeText(context, result, Toast.LENGTH_LONG).show() }
+        }
+    }
+    private fun cacheZip(context: Context): File {
+        val dir = File(context.cacheDir, CACHE_SUBDIR)
+        check(dir.mkdirs() || dir.isDirectory)
+        val retained = dir.listFiles()?.filter { it.isFile && it.name.startsWith("openhc-diagnostics-") && it.name.endsWith(".zip") } ?: emptyList()
+        retained.filter { System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60 * 1000L }.forEach { it.delete() }
+        val active = retained.filter { it.exists() }
+        check(active.size < 4) { "分享缓存已满，请使用U盘导出，或24小时后重试" }
+        val result = DiagnosticLog.exportZip(File(dir, DiagnosticLog.exportName()))
+        if (active.sumOf { it.length() } + result.length() > 32 * 1024 * 1024L) {
+            result.delete(); throw IOException("分享缓存容量已满，请使用U盘导出")
+        }
+        return result
+    }
+    fun findVolumes(context: Context, onResult: (List<Volume>) -> Unit) {
+        if (!busy.compareAndSet(false, true)) {
+            Toast.makeText(context, "诊断导出正在进行，请稍候", Toast.LENGTH_SHORT).show(); return
+        }
+        executor.execute {
+            val volumes = try { writableVolumes(context) } catch (_: Exception) { emptyList() }
+            busy.set(false)
+            main.post { if ((context as? Activity)?.isFinishing != true) onResult(volumes) }
+        }
+    }
+
     fun share(context: Context): Boolean {
-        val text = DiagnosticLog.snapshot()
-        if (text.isEmpty()) {
-            Toast.makeText(context, R.string.log_export_empty, Toast.LENGTH_LONG).show()
-            return true
+        if (!busy.compareAndSet(false, true)) return true
+        executor.execute {
+            try {
+                val copy = cacheZip(context)
+                val uri = FileProvider.getUriForFile(context, authority(context), copy)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.log_share_subject))
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                main.post {
+                    try {
+                        val chooser = Intent.createChooser(intent, context.getString(R.string.log_share))
+                        if (context !is Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(chooser)
+                    } catch (_: ActivityNotFoundException) { Toast.makeText(context, R.string.log_share_failed, Toast.LENGTH_LONG).show() }
+                }
+            } catch (e: Exception) {
+                main.post { Toast.makeText(context, context.getString(R.string.log_export_failed, e.javaClass.simpleName), Toast.LENGTH_LONG).show() }
+            } finally { busy.set(false) }
         }
-        val copy = try {
-            val dir = File(context.cacheDir, CACHE_SUBDIR)
-            if (!dir.exists()) dir.mkdirs()
-            // 只留一份，避免缓存越积越多。
-            dir.listFiles()?.forEach { it.delete() }
-            File(dir, DiagnosticLog.exportName()).apply { writeText(text, Charsets.UTF_8) }
-        } catch (e: IOException) {
-            Toast.makeText(context, context.getString(R.string.log_export_failed, e.message ?: "写不了缓存文件"), Toast.LENGTH_LONG).show()
-            return true
-        }
-        val uri = try {
-            FileProvider.getUriForFile(context, authority(context), copy)
-        } catch (e: IllegalArgumentException) {
-            Toast.makeText(context, context.getString(R.string.log_export_failed, e.message ?: "生成分享链接失败"), Toast.LENGTH_LONG).show()
-            return true
-        }
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.log_share_subject))
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        return try {
-            if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(Intent.createChooser(intent, context.getString(R.string.log_share)))
-            true
-        } catch (e: ActivityNotFoundException) {
-            Toast.makeText(context, R.string.log_share_failed, Toast.LENGTH_LONG).show()
-            true
-        }
+        return true
     }
 
     /** FileProvider 的 authority，和 `AndroidManifest.xml` 里声明的一致。 */

@@ -498,6 +498,9 @@ class ConnectionController(context: Context) {
         DiagLog.i(TAG, "认证身份检查：localIdentityStored=$storedIdentity；已配对手机=${trustStore.peerCount}；身份长度=${config.deviceId.length}")
         val current = Attempt(++attemptCounter, identity, config, grace, resumePort)
         attempt = current
+        io.github.gcbond.openhc.settings.DiagnosticLog.beginSession("wired-attempt", mapOf(
+            "resolution" to "${display.width}x${display.height}", "fps" to display.fps.toString(),
+        ))
         inputTarget = current
         DiagLog.i(
             TAG,
@@ -664,6 +667,7 @@ class ConnectionController(context: Context) {
         var inputReady = false
 
         /** 收到第一帧后视为一次成功投屏，用来重置本轮有限恢复预算。 */
+        var diagnosticEnded = false
         var projectionSucceeded = false
     }
 
@@ -738,6 +742,7 @@ class ConnectionController(context: Context) {
             is SessionEvent.VideoStarted -> {
                 if (!current.projectionSucceeded) {
                     current.projectionSucceeded = true
+                    io.github.gcbond.openhc.settings.DiagnosticLog.projecting()
                     scheduleStableProjectionReset(current)
                 }
             }
@@ -746,7 +751,10 @@ class ConnectionController(context: Context) {
                 current.inputReady = current.touchNegotiated && !current.tearingDown
                 if (current.keyNegotiated && !current.tearingDown) MediaKeys.ready(app, current.keys)
             }
-            is SessionEvent.Ended -> if (current.tearingDown) maybeFinish(current) else teardown(current)
+            is SessionEvent.Ended -> {
+                endDiagnosticSession(current, event.reason.toString(), !current.tearingDown && event.reason != EndReason.LocalStop)
+                if (current.tearingDown) maybeFinish(current) else teardown(current)
+            }
             else -> Unit
         }
     }
@@ -819,6 +827,13 @@ class ConnectionController(context: Context) {
         wired.start()
     }
 
+    /** 主调度线程上只结束一次，避免稍后到达的 STOPPED 覆盖最初故障原因。 */
+    private fun endDiagnosticSession(current: Attempt, reason: String, abnormal: Boolean) {
+        if (current.diagnosticEnded) return
+        current.diagnosticEnded = true
+        io.github.gcbond.openhc.settings.DiagnosticLog.endSession(reason, abnormal)
+    }
+
     private fun onWiredState(current: Attempt, state: WiredState) {
         if (current !== attempt || current.finished) return
         state.toProgress()?.let { apply(ConnectionSignal.Wired(it)) }
@@ -828,6 +843,8 @@ class ConnectionController(context: Context) {
             current.wiredEnded = true
             current.replugRequired = state.replugRequired
             current.causes.onWiredEnded(state.reason, state.detail)
+            endDiagnosticSession(current, state.reason.toString(),
+                !current.tearingDown && state.reason !in setOf(WiredEndReason.PHONE_UNPLUGGED, WiredEndReason.STOPPED))
             if (current.tearingDown) maybeFinish(current) else teardown(current)
         }
     }
@@ -900,6 +917,7 @@ class ConnectionController(context: Context) {
         failure?.let {
             DiagLog.e(TAG, "第 ${current.id} 次连接的执行器意外结束", it)
             current.causes.onFailure("执行器意外结束：${it.javaClass.simpleName}：${it.message}")
+            io.github.gcbond.openhc.settings.DiagnosticLog.incident("runner_failed")
         }
         if (current.tearingDown) {
             maybeFinish(current)

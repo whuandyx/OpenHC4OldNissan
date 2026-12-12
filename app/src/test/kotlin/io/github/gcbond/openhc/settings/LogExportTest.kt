@@ -25,4 +25,19 @@ class LogExportTest {
             assertEquals(false, LogExport.systemHasDocumentPicker(sdk), "安卓 API $sdk 没有「另存为」界面")
         }
     }
+    @Test fun discoversNestedUsbMountsWithoutOfferingSystemPaths() {
+        val mounts = "/dev/block/vold/8:1 /mnt/usb_storage/USB_DISK0/udisk0 vfat rw 0 0\n" +
+            "/dev/fake /storage/usb\\040disk vfat rw 0 0\n" +
+            "/dev/root /system ext4 ro 0 0\n/dev/fake /data/usb ext4 rw 0 0\n"
+        assertEquals(listOf("/mnt/usb_storage/USB_DISK0/udisk0", "/storage/usb disk"), LogExport.usbMountPaths(mounts))
+    }
+
+    @Test fun writableMountParentIsNotMistakenForAnInsertedUsbDrive() {
+        val roots = listOf("/mnt/usb_storage/USB_DISK0/udisk0")
+        assertEquals(false, LogExport.isOnUsbMount("/mnt/usb_storage", roots))
+        assertEquals(false, LogExport.isOnUsbMount("/mnt/usb_storage/USB_DISK0/udisk01", roots))
+        assertEquals(true, LogExport.isOnUsbMount(roots.single(), roots))
+        assertEquals(true, LogExport.isOnUsbMount(roots.single() + "/OpenHC", roots))
+    }
+
 }

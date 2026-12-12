@@ -56,8 +56,8 @@
     <string name="settings_log_enabled_hint">关掉后一行都不记（连系统日志也不打），投屏时最省性能；连不上、没声音时再打开，重现一次就能拿到现场</string>
     <string name="settings_log_open">查看连接日志</string>
     <string name="settings_log_summary">连不上、没声音、中途断开时，把这份日志发出来就能定位</string>
-    <string name="settings_log_export">导出日志</string>
-    <string name="settings_log_export_summary">直接存到 /sdcard/OpenHC/，不弹任何界面，一步到位</string>
+    <string name="settings_log_export">导出诊断包</string>
+    <string name="settings_log_export_summary">优先保存到可写U盘的 OpenHC 目录；未检测到U盘时保存到内部存储。ZIP包含最近投屏及故障现场</string>
     <string name="settings_log_save_as">另存到指定目录</string>
     <string name="settings_log_save_as_summary">自己挑存到哪儿：插了 U 盘可以选 U 盘，车机的「下载」里看不到文件时也能用</string>
     <string name="settings_log_save_as_unavailable">车机上找不到能写的目录，只能用上面的「导出日志」</string>
@@ -66,7 +66,7 @@
     <string name="settings_log_volume_sdcard">外置 SD 卡</string>
     <string name="settings_log_volume_usb">U 盘</string>
     <string name="settings_log_clear">清空日志</string>
-    <string name="settings_log_clear_summary">日志开着时自动记，超过 512 KB 会自动裁掉前面一半。想现在清掉、从头记一次时点这个</string>
+    <string name="settings_log_clear_summary">日志按会话有界轮转，保留最近投屏与故障；点击清空已有诊断，不会清除配对</string>
     <string name="settings_log_cleared">日志已清空（清掉 %1$d KB），之后会重新开始记</string>
     <string name="settings_log_clear_empty">日志本来就是空的</string>
     <string name="settings_log_path">日志位置：%1$s</string>

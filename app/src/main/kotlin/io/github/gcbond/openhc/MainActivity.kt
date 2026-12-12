@@ -663,7 +663,7 @@ class MainActivity : Activity() {
         // 设置页「导出日志」：系统「另存为」界面选完目录回来，把日志写进去。
         if (requestCode == LogExport.REQ_SAVE) {
             val uri = if (resultCode == RESULT_OK) data?.data else null
-            Toast.makeText(this, LogExport.finishSave(this, uri), Toast.LENGTH_LONG).show()
+            LogExport.runAsync(this) { LogExport.finishSave(this, uri) }
             return
         }
         if (requestCode != REQ_VPN) return
