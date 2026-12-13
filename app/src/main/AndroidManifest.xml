@@ -76,6 +76,8 @@
     -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 仅旧车机诊断前台Activity；不截图、不控制其他应用。 -->
+    <uses-permission android:name="android.permission.GET_TASKS" android:maxSdkVersion="20" />
 
     <!-- 有线连接要车机支持 USB 主机模式；不支持的车机仍可安装，只是用不了有线。 -->
     <uses-feature

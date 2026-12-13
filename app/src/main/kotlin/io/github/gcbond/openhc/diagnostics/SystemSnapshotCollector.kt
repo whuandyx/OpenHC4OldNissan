@@ -22,7 +22,7 @@ internal class SystemSnapshotCollector(private val context: Context) {
                 }
                 val command = "CLASSPATH=${quote(helper.absolutePath)} exec /system/bin/app_process /system/bin " +
                     "io.github.gcbond.openhc.root.RootDiagnostics ${quote(folder.absolutePath)} ${Process.myPid()}"
-                runner.run(listOf("su", "-c", command), 9_000, 4096)
+                runner.run(listOf("su", "-c", command), 11_000, 4096)
             } catch (e: Exception) { BoundedCommandRunner.Result("failed", null, 0, false, e.javaClass.simpleName) }
         } else BoundedCommandRunner.Result("disabled", null, 0, false, "root helper disabled in this build")
         save(folder, "app-root-attempt", rootResult)

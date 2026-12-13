@@ -83,6 +83,11 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_DIAGNOSTIC_LOG, true)
         set(value) = prefs.edit { putBoolean(KEY_DIAGNOSTIC_LOG, value) }
 
+    /** 只控制随投屏的车辆低频采样；关闭仍保留原有音视频诊断。 */
+    var vehicleDiagnosticEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VEHICLE_DIAGNOSTIC, true)
+        set(value) = prefs.edit { putBoolean(KEY_VEHICLE_DIAGNOSTIC, value) }
+
     /**
      * 上次进程有没有正常走到收尾。
      *
@@ -150,5 +155,6 @@ class AppSettings(context: Context) {
         const val KEY_FULL_SCREEN = "full_screen"
         const val KEY_DARK_THEME = "dark_theme"
         const val KEY_DIAGNOSTIC_LOG = "diagnostic_log_enabled"
+        const val KEY_VEHICLE_DIAGNOSTIC = "vehicle_diagnostic_enabled"
     }
 }

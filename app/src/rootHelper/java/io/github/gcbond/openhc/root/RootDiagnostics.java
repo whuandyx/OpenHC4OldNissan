@@ -3,6 +3,7 @@ package io.github.gcbond.openhc.root;
 import android.os.Process;
 import java.io.*;
 import java.util.Properties;
+import io.github.gcbond.openhc.diagnostics.VehicleEventSummary;
 
 /** 固定只读命令集。root 进程拥有其子进程，因此可在超时后销毁，不依赖 app 杀 root 子进程。 */
 public final class RootDiagnostics {
@@ -19,12 +20,16 @@ public final class RootDiagnostics {
         store(new File(dir, "root-status.properties"), root);
         if (Process.myUid() != 0) return;
         String[][] commands = {
+            // 子进程继承当前CLASSPATH；root拥有它，可在Binder卡住时按固定超时销毁。
+            {"vehicle", "/system/bin/app_process", "/system/bin", "io.github.gcbond.openhc.root.RootVehicleProbe"},
+            {"window", "/system/bin/dumpsys", "window", "windows"},
+            {"vehicle-events", "/system/bin/logcat", "-d", "-t", "5000", "-v", "threadtime", "NTDA 180411:V", "*:S"},
             {"audio", "/system/bin/dumpsys", "audio"},
             {"audio-flinger", "/system/bin/dumpsys", "media.audio_flinger"},
             {"cpu", "/system/bin/dumpsys", "cpuinfo"},
             {"usb", "/system/bin/dumpsys", "usb"},
             {"kernel", "/system/bin/dmesg"},
-            {"logcat", "/system/bin/logcat", "-d", "-v", "threadtime", "AudioTrack:V", "AudioFlinger:V", "OpenHC-Audio:V", "OpenHC-Session:V", "OpenHC-Video:V", "UsbHostManager:V", "UsbDeviceManager:V", "AndroidRuntime:E", "DEBUG:E", "*:S"}
+            {"logcat", "/system/bin/logcat", "-d", "-t", "200", "-v", "threadtime", "AudioTrack:V", "AudioFlinger:V", "OpenHC-Audio:V", "OpenHC-Session:V", "OpenHC-Video:V", "ReverseService:V", "WindowActivity:V", "wanghuanreverse:V", "UsbHostManager:V", "UsbDeviceManager:V", "AndroidRuntime:E", "DEBUG:E", "*:S"}
         };
         for (String[] spec : commands) {
             String[] command = new String[spec.length - 1];
@@ -56,6 +61,7 @@ public final class RootDiagnostics {
         java.lang.Process process = null;
         final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         final boolean[] truncated = {false};
+        final boolean vehicleEvents = "vehicle-events".equals(label);
         Thread reader = null;
         try {
             process = new ProcessBuilder(command).redirectErrorStream(true).start();
@@ -63,6 +69,24 @@ public final class RootDiagnostics {
             reader = new Thread(new Runnable() { public void run() {
                 byte[] data = new byte[2048];
                 try {
+                    if (vehicleEvents) {
+                        BufferedReader lines = new BufferedReader(new InputStreamReader(input, "UTF-8"));
+                        String line; int matched = 0;
+                        while ((line = lines.readLine()) != null) {
+                            String summary = VehicleEventSummary.summarize(line);
+                            if (summary == null) continue;
+                            matched++;
+                            byte[] safe = (summary + "\n").getBytes("UTF-8");
+                            synchronized (bytes) {
+                                int keep = Math.min(safe.length, MAX_BYTES - bytes.size());
+                                if (keep > 0) bytes.write(safe, 0, keep);
+                                if (keep < safe.length) truncated[0] = true;
+                            }
+                        }
+                        byte[] count = ("matched_events=" + matched + "\n").getBytes("UTF-8");
+                        synchronized (bytes) { int keep = Math.min(count.length, MAX_BYTES - bytes.size()); if (keep > 0) bytes.write(count, 0, keep); }
+                        return;
+                    }
                     int n;
                     while ((n = input.read(data)) >= 0) synchronized (bytes) {
                         int keep = Math.min(n, MAX_BYTES - bytes.size());

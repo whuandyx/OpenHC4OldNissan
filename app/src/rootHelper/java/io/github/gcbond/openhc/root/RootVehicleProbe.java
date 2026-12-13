@@ -31,6 +31,10 @@ public final class RootVehicleProbe {
         append(output, "uid", Integer.toString(uid));
         append(output, "root", Boolean.toString(uid == 0));
         append(output, "root_verified", Boolean.toString(uid == 0));
+        append(output, "sample_started_elapsed_ms", Long.toString(android.os.SystemClock.elapsedRealtime()));
+        System.out.print(output.toString());
+        System.out.flush();
+        int prefixLength = output.length();
         try {
             Map<String, String> snapshot = new VehicleReadOnlyProbe().snapshot();
             for (Map.Entry<String, String> entry : snapshot.entrySet()) {
@@ -41,7 +45,8 @@ public final class RootVehicleProbe {
             if (error instanceof VirtualMachineError) throw (VirtualMachineError) error;
             append(output, "probe_status", VehicleReadOnlyProbe.Status.ERROR.wireValue());
         }
-        System.out.print(output.toString());
+        append(output, "sample_completed_elapsed_ms", Long.toString(android.os.SystemClock.elapsedRealtime()));
+        System.out.print(output.substring(prefixLength));
     }
 
     private static void append(StringBuilder output, String key, String value) {

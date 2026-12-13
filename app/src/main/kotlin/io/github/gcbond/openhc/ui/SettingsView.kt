@@ -1319,6 +1319,15 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context.getString(R.string.settings_log_summary),
             actionButton(context, context.getString(R.string.settings_log_open)) { openDiagnosticLog() },
         )
+        val vehicleCapture = switchRow(
+            context = context,
+            title = "投屏期间采集车辆信号",
+            description = "每秒只读车速和360状态；关闭仍保留音视频日志，不改变倒车显示",
+            checked = AppSettings(context).vehicleDiagnosticEnabled,
+        ) { value ->
+            AppSettings(context).vehicleDiagnosticEnabled = value
+            io.github.gcbond.openhc.settings.DiagnosticLog.setVehicleCaptureEnabled(value)
+        }
         // 日志写在应用私有目录里（别的应用和文件管理器进不去），所以要给两条路把它弄出来：
         // 「导出日志」直接落到固定的 /sdcard/OpenHC/（安卓 4.1～5.1 上靠安装即授予的写权限，不依赖文件选择器）；
         // 「另存到指定目录」走系统的「另存为」，让车主自己挑（U 盘、内部存储都行）。
@@ -1363,12 +1372,19 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context,
             context.getString(R.string.settings_group_diagnostic),
             showTitle = !railMode,
-            rows = listOf(enabledRow, view, export, saveAs, share,
+            rows = listOf(enabledRow, vehicleCapture, view, export, saveAs, share,
                 settingsRow(context, "标记故障现场", "发生爆音、无声或卡顿后点此，后台封存故障前后日志和系统状态",
                     actionButton(context, "标记故障") {
                         if (io.github.gcbond.openhc.settings.DiagnosticLog.isEnabled()) {
                             io.github.gcbond.openhc.settings.DiagnosticLog.incident("manual")
                             Toast.makeText(context, "已请求封存现场；连续触发会限频", Toast.LENGTH_SHORT).show()
+                        } else Toast.makeText(context, "请先开启记录连接日志", Toast.LENGTH_SHORT).show()
+                    }),
+                settingsRow(context, "车速与360信号验证", "封存车辆状态与窗口信息；本版仅采集，尚未启用20km/h限制",
+                    actionButton(context, "采集现场") {
+                        if (io.github.gcbond.openhc.settings.DiagnosticLog.isEnabled()) {
+                            io.github.gcbond.openhc.settings.DiagnosticLog.verifyVehicleSignals()
+                            Toast.makeText(context, "已请求采集，稍后导出诊断包；连续触发会限频", Toast.LENGTH_LONG).show()
                         } else Toast.makeText(context, "请先开启记录连接日志", Toast.LENGTH_SHORT).show()
                     }), bluetooth, clear),
         )

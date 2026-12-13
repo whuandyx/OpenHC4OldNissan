@@ -17,10 +17,10 @@ internal class UiVisibility : Application.ActivityLifecycleCallbacks {
         fun onUiVisibilityChanged(visible: Boolean)
     }
 
-    private var started = 0
+    @Volatile private var started = 0 // 仅主线程写；低频诊断线程读取快照。
     private val listeners = CopyOnWriteArrayList<Listener>()
 
-    /** 现在有界面看得见。主线程上读。 */
+    /** 至少一个Activity已started；不是窗口焦点或遮挡判断，允许诊断线程读取快照。 */
     val visible: Boolean get() = started > 0
 
     fun addListener(listener: Listener) {

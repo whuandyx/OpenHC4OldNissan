@@ -128,10 +128,18 @@ public final class VehicleReadOnlyProbe {
         return collect(true);
     }
 
+    /** 环境信息不发Binder请求，供周期采集的首次记录使用。 */
+    public static Map<String, String> environmentSnapshot() {
+        LinkedHashMap<String, String> result = new LinkedHashMap<String, String>();
+        addSnapshotMetadata(result);
+        return Collections.unmodifiableMap(result);
+    }
+
     private Map<String, String> collect(final boolean includeCapabilities) {
         final LinkedHashMap<String, String> out = new LinkedHashMap<String, String>();
         out.put("probe_read_only", "true");
         out.put("speed_unit", UNKNOWN);
+        out.put("speed_validity", "unverified");
         out.put("mcu_sample_age_ms", UNKNOWN);
         out.put("gear_status", "not_exposed_by_oem_binder");
 
@@ -354,7 +362,7 @@ public final class VehicleReadOnlyProbe {
                 if (!(raw instanceof Boolean)) return ReadResult.failure(Status.ERROR);
                 return ReadResult.success((Boolean) raw);
             } catch (Throwable error) {
-                return failureForInvocation(error, binder, false);
+                return failureForInvocation(error, binder, true);
             }
         }
 
@@ -437,7 +445,7 @@ public final class VehicleReadOnlyProbe {
             Object cachedProxy = reverse ? reverseProxy : vehicleProxy;
             if (cachedBinder != null && cachedProxy != null) {
                 try {
-                    if (!cachedBinder.isBinderAlive() || !cachedBinder.pingBinder()) {
+                    if (!cachedBinder.isBinderAlive()) {
                         invalidate(reverse);
                         return Endpoint.failure(Status.DEAD_BINDER);
                     }
@@ -454,7 +462,7 @@ public final class VehicleReadOnlyProbe {
             if (!service.isSuccess()) return Endpoint.failure(service.status());
             IBinder binder = service.value();
             try {
-                if (!binder.isBinderAlive() || !binder.pingBinder()) {
+                if (!binder.isBinderAlive()) {
                     return Endpoint.failure(Status.DEAD_BINDER);
                 }
                 String descriptor = binder.getInterfaceDescriptor();

@@ -7,6 +7,8 @@ import io.github.gcbond.openhc.BuildConfig
 import io.github.gcbond.openhc.diagnostics.DiagnosticText
 import io.github.gcbond.openhc.diagnostics.FlightRecorder
 import io.github.gcbond.openhc.diagnostics.SystemSnapshotCollector
+import io.github.gcbond.openhc.diagnostics.VehicleDiagnosticMonitor
+import io.github.gcbond.openhc.diagnostics.VehicleSignalCollector
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -20,11 +22,18 @@ object DiagnosticLog {
     @Volatile private var appContext: Context? = null
     @Volatile private var enabled = true
     @Volatile private var prefix = ""
+    @Volatile private var projectionActive = false
+    @Volatile private var vehicleCaptureEnabled = true
+    @Volatile private var manualVehicleUntil = 0L
+    private var vehicleMonitor: VehicleDiagnosticMonitor? = null
+    private val vehicleCheckHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private val finishVehicleCheck = Runnable { updateVehicleCapture() }
     fun setVersion(name: String, code: Int) { prefix = "v$name($code) " }
     fun versionPrefix(): String = prefix
     @Synchronized fun init(context: Context) {
         appContext = context.applicationContext
         enabled = try { AppSettings(context).diagnosticLogEnabled } catch (_: RuntimeException) { true }
+        vehicleCaptureEnabled = try { AppSettings(context).vehicleDiagnosticEnabled } catch (_: RuntimeException) { true }
         if (enabled) ensureRecorder()
     }
     @Synchronized private fun ensureRecorder() {
@@ -42,8 +51,13 @@ object DiagnosticLog {
                 collect = collector::collect, automaticCaptureEnabled = { enabled })
         } catch (e: Exception) { Log.w(TAG, "诊断初始化失败：${e.javaClass.simpleName}") }
     }
-    fun setEnabled(value: Boolean) { enabled = value; if (value) ensureRecorder() }
+    fun setEnabled(value: Boolean) {
+        enabled = value
+        if (value) ensureRecorder() else manualVehicleUntil = 0
+        updateVehicleCapture()
+    }
     fun isEnabled(): Boolean = enabled
+    fun setVehicleCaptureEnabled(value: Boolean) { vehicleCaptureEnabled = value; updateVehicleCapture() }
     fun file(): File? = recorder?.currentFile
     fun location(): String = directory?.absolutePath ?: "没有可写的日志目录"
     fun exportName(): String = "openhc-diagnostics-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()) + ".zip"
@@ -53,9 +67,44 @@ object DiagnosticLog {
     fun clear() { try { recorder?.clear() } catch (e: Exception) { Log.w(TAG, "清空失败：${e.javaClass.simpleName}") } }
     fun snapshot(): String = try { recorder?.text() ?: "" } catch (_: Exception) { "" }
     fun read(): String = snapshot().ifEmpty { "日志还是空的" }
-    fun beginSession(label: String, attributes: Map<String, String> = emptyMap()) { if (enabled) recorder?.beginSession(label, attributes) }
-    fun projecting() { if (enabled) recorder?.projecting() }
-    fun endSession(reason: String, abnormal: Boolean) { if (enabled) recorder?.endSession(reason, abnormal) }
+    @Synchronized fun beginSession(label: String, attributes: Map<String, String> = emptyMap()) {
+        projectionActive = false; vehicleMonitor?.setActive(false)
+        if (enabled) recorder?.beginSession(label, attributes)
+        updateVehicleCapture()
+    }
+    fun projecting() { if (enabled) recorder?.projecting(); projectionActive = true; updateVehicleCapture() }
+    fun endSession(reason: String, abnormal: Boolean) {
+        projectionActive = false; updateVehicleCapture()
+        if (enabled) recorder?.endSession(reason, abnormal)
+    }
     fun incident(reason: String) { recorder?.incident(reason) }
     fun exportZip(destination: File): File { ensureRecorder(); return checkNotNull(recorder) { "诊断尚未初始化" }.exportZip(destination) }
+
+    /** 无需连接手机也可验证普通UID；只采10秒，现有故障封存机制负责一次root对照。 */
+    fun verifyVehicleSignals() {
+        if (!enabled) return
+        manualVehicleUntil = android.os.SystemClock.elapsedRealtime() + 10_000
+        updateVehicleCapture()
+        incident("vehicle_readonly_check")
+        vehicleCheckHandler.removeCallbacks(finishVehicleCheck)
+        vehicleCheckHandler.postDelayed(finishVehicleCheck, 10_050)
+    }
+
+    @Synchronized private fun updateVehicleCapture() {
+        val wanted = ((projectionActive && vehicleCaptureEnabled) || android.os.SystemClock.elapsedRealtime() < manualVehicleUntil) && enabled &&
+            BuildConfig.ROOT_USB_FALLBACK && Build.VERSION.SDK_INT in 16..20
+        if (wanted && vehicleMonitor == null) {
+            val context = appContext ?: return
+            val collector = VehicleSignalCollector(context)
+            vehicleMonitor = VehicleDiagnosticMonitor(
+                read = collector::read,
+                emit = { if (enabled) recorder?.record("OpenHC-VehicleProbe", prefix + it) },
+                clock = android.os.SystemClock::elapsedRealtime,
+                cpuClock = { try { android.os.Debug.threadCpuTimeNanos() } catch (_: RuntimeException) { -1 } },
+                background = { try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) } catch (_: RuntimeException) { } },
+                shouldContinue = { enabled && ((projectionActive && vehicleCaptureEnabled) || android.os.SystemClock.elapsedRealtime() < manualVehicleUntil) },
+            )
+        }
+        vehicleMonitor?.setActive(wanted)
+    }
 }
