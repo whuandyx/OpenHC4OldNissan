@@ -285,3 +285,12 @@ audio12 已完成视频生命周期专项加固，详情与复现证据见 `docs
 - 草案及Hook方案见docs/NISSAN_360_SPEED_DRAFT.md、docs/NISSAN_360_HOOK_PLAN.md；Hook未实现/未注入。只读专项调查确认共用信号和200ms重试风险，并核对AutoCore内部gear路径；仍需实车区分与来源健康验证。
 - 完整构建1分26秒，1376项测试通过，失败/错误/跳过0；包含转向未知不推断倒挡、原始事件白名单、过滤旧日志和跨年时间边界。lintNissanRelease、assembleNissanRelease通过，DEBUG=false、ROOT_USB_FALLBACK=true；v1/v2签名及证书匹配。
 - APK：D:/git/openhc/OpenHC-0.3.6-android4-nissan-vehicle2.apk，versionCode324；SHA256：254e7dc4d34c8e8beb00e2513a898b28036dba47ce491fe67d08aafad966d990。未安装/未实车验证；两分钟采集真实权限、时序和性能待测。
+
+## vehicle3：实时车速原始值对照（2026-12-13）
+
+- 设置→诊断→实时车速对照→查看车速：每秒刷新原始值、读取状态及读取年龄，超过3秒标过期；明确非已确认km/h，源MCU更新时间未知。不可用不显示为0，也不根据数值猜单位。
+- 复用现有后台车辆采样结果，不增加车辆RPC。开启普通读取125秒，无需HiCar，不启动Root；可重新开启。两分钟挡位/转向Root事件跟随仍需单独点采集现场。
+- 显示快照只接受当前有效采样代际，旧会话迟到结果不能刷新显示。弹窗关闭/设置页脱离时清除UI刷新；普通采样按已有会话或手动窗口到期停止。
+- 源码构建点afcd9cf；最后应用验证1分30秒，321项应用测试通过，失败/错误/跳过0；lintNissanRelease及assembleNissanRelease通过。本轮未重复运行未变更的core/platform测试，不把历史结果当本轮全量执行。
+- 非调试vehicle3/versionCode325，v1/v2签名和原证书匹配，最低API16。APK：D:/git/openhc/OpenHC-0.3.6-android4-nissan-vehicle3.apk；SHA256：3cbf3a65edf095ced53f0d1b5cdaa80ac6fa330845ed6662800708df2bcfa117。
+- 当前无挂载U盘，未复制U盘；未安装或实车验证显示、权限和速度换算。没有新增Hook/速度限制，保留音视频与有线策略。
