@@ -12,7 +12,7 @@ class VehicleEventSummaryTest {
 
     @Test fun distinguishesSharedTriggerFromGearAndCapturesGainControl() {
         assertEquals("wall=unknown event=REVERSE raw=1", VehicleEventSummary.summarize("McuReceiver 65H_gotPeripheral.REVERSE: data2 = 1"))
-        assertEquals("wall=unknown event=GEAR raw=4", VehicleEventSummary.summarize("McuReceiver 65H_gotPeripheral.GEAR: data2 = 4"))
+        assertEquals("wall=unknown event=GEAR raw=4", VehicleEventSummary.summarize("McuReceiver 65H_gotPeripheral.GEAR: 4"))
         assertEquals("wall=unknown event=speed_volume_setting setting=2 speed_raw=39", VehicleEventSummary.summarize("AudioVolumeConverter calcReduceSpeedLevel mCurrentLevel = 2 speed 39"))
         assertEquals("wall=unknown event=speed_volume_gain level=0", VehicleEventSummary.summarize("AudioVolumeConverter ChangeSpeedVolumeIncrease  speedLevel = 0"))
         assertEquals("wall=unknown event=avm_frame raw=3", VehicleEventSummary.summarize("ReverseManager onAVMChangeDAFrameResponse: frame = 3"))

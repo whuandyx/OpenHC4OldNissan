@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 /** 从厂商日志中仅提取固定车辆数值，不导出同tag下的VIN、授权key或任意原文。 */
 public final class VehicleEventSummary {
     private static final Pattern SPEED = Pattern.compile("McuReceiver 65H_gotPeripheral\\.(AUTO_SPEED|VCAN_SPEED):.*total\\s*=\\s*(-?\\d{1,8})(?:\\D|$)");
-    private static final Pattern SIGNAL = Pattern.compile("McuReceiver 65H_gotPeripheral\\.(REVERSE|GEAR):\\s*data2\\s*=\\s*(-?\\d{1,8})(?:\\D|$)");
+    private static final Pattern SIGNAL = Pattern.compile("McuReceiver 65H_gotPeripheral\\.(REVERSE|GEAR):\\s*(?:data2\\s*=\\s*)?(-?\\d{1,8})(?:\\D|$)");
     private static final Pattern VOLUME = Pattern.compile("AudioVolumeConverter speedOffset speed\\s*:\\s*(-?\\d{1,8})\\s+mSpeedValue\\s*=\\s*(-?\\d{1,8})(?:\\D|$)");
     private static final Pattern LEVEL = Pattern.compile("AudioVolumeConverter calc(?:Income|Reduce)SpeedLevel mCurrentLevel\\s*=\\s*(-?\\d{1,8})\\s+speed\\s+(-?\\d{1,8})(?:\\D|$)");
     private static final Pattern GAIN = Pattern.compile("AudioVolumeConverter ChangeSpeedVolumeIncrease\\s+speedLevel\\s*=\\s*(-?\\d{1,8})(?:\\D|$)");

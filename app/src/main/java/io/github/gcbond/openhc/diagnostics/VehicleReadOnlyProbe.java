@@ -182,6 +182,7 @@ public final class VehicleReadOnlyProbe {
                     && isOkStatus(out, "turn_light_status");
         }
         out.put("probe_status", complete ? Status.OK.wireValue() : "partial");
+        if (backend instanceof PlatformBackend) ((PlatformBackend) backend).appendSetupDiagnostics(out);
         return Collections.unmodifiableMap(new LinkedHashMap<String, String>(out));
     }
 
@@ -302,6 +303,15 @@ public final class VehicleReadOnlyProbe {
         private Object reverseProxy;
 
         private Status sdkStatus;
+        private String sdkSetupPhase = "not_started";
+        private String sdkSetupError = "none";
+
+        private void appendSetupDiagnostics(Map<String, String> out) {
+            synchronized (lock) {
+                out.put("sdk_setup_phase", sdkSetupPhase);
+                out.put("sdk_setup_error_type", sdkSetupError);
+            }
+        }
 
         @Override public ReadResult<Integer> getSpeed() {
             Endpoint endpoint = vehicleEndpoint();
@@ -407,11 +417,16 @@ public final class VehicleReadOnlyProbe {
         private boolean classesReady() {
             if (sdkStatus != null) return sdkStatus == Status.OK;
             try {
+                sdkSetupPhase = "load_vehicle_interface";
                 sdkLoader = new PathClassLoader(SDK_JAR, null, VehicleReadOnlyProbe.class.getClassLoader());
                 vehicleInterfaceClass = Class.forName("com.hsae.autosdk.vehicle.IVehicle", true, sdkLoader);
+                sdkSetupPhase = "load_vehicle_stub";
                 vehicleStubClass = Class.forName("com.hsae.autosdk.vehicle.IVehicle$Stub", true, sdkLoader);
+                sdkSetupPhase = "load_reverse_interface";
                 reverseInterfaceClass = Class.forName("com.hsae.autosdk.reverse.IReverse", true, sdkLoader);
+                sdkSetupPhase = "load_reverse_stub";
                 reverseStubClass = Class.forName("com.hsae.autosdk.reverse.IReverse$Stub", true, sdkLoader);
+                sdkSetupPhase = "map_read_only_getters";
                 vehicleAsInterface = vehicleStubClass.getMethod("asInterface", IBinder.class);
                 reverseAsInterface = reverseStubClass.getMethod("asInterface", IBinder.class);
                 vehicleGetSpeed = vehicleInterfaceClass.getMethod("getSpeed");
@@ -421,20 +436,26 @@ public final class VehicleReadOnlyProbe {
                 reverseGetQuickReverseState = reverseInterfaceClass.getMethod("getQuickReverseState");
                 reverseGetCameraType = reverseInterfaceClass.getMethod("getCameraType");
                 sdkStatus = Status.OK;
+                sdkSetupPhase = "ready";
                 return true;
             } catch (SecurityException denied) {
+                sdkSetupError = denied.getClass().getSimpleName();
                 sdkStatus = Status.PERMISSION_DENIED;
                 return false;
             } catch (ClassNotFoundException missing) {
+                sdkSetupError = missing.getClass().getSimpleName();
                 sdkStatus = Status.SDK_UNAVAILABLE;
                 return false;
             } catch (NoSuchMethodException missingMethod) {
+                sdkSetupError = missingMethod.getClass().getSimpleName();
                 sdkStatus = Status.SDK_UNAVAILABLE;
                 return false;
             } catch (LinkageError unavailable) {
+                sdkSetupError = unavailable.getClass().getSimpleName();
                 sdkStatus = Status.SDK_UNAVAILABLE;
                 return false;
             } catch (RuntimeException error) {
+                sdkSetupError = error.getClass().getSimpleName();
                 sdkStatus = Status.ERROR;
                 return false;
             }
