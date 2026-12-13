@@ -1386,8 +1386,47 @@ internal class SettingsView(context: Context) : ScrollView(context) {
                             io.github.gcbond.openhc.settings.DiagnosticLog.verifyVehicleSignals()
                             Toast.makeText(context, "已请求两分钟采集；请等约130秒再导出诊断包", Toast.LENGTH_LONG).show()
                         } else Toast.makeText(context, "请先开启记录连接日志", Toast.LENGTH_SHORT).show()
-                    }), bluetooth, clear),
+                    }),
+                settingsRow(context, "实时车速对照", "显示每秒读取的原始值，单位待仪表验证；无需连接HiCar",
+                    actionButton(context, "查看车速") { showVehicleSpeed() }), bluetooth, clear),
         )
+    }
+
+    private fun showVehicleSpeed() {
+        val diagnostics = io.github.gcbond.openhc.settings.DiagnosticLog
+        if (!diagnostics.isEnabled()) {
+            Toast.makeText(context, "请先开启记录连接日志", Toast.LENGTH_SHORT).show()
+            return
+        }
+        diagnostics.startVehicleSpeedPreview()
+        val handler = Handler(Looper.getMainLooper())
+        val dialog = android.app.AlertDialog.Builder(context)
+            .setTitle("车速原始值对照")
+            .setMessage(diagnostics.vehicleSpeedDisplay())
+            .setPositiveButton("关闭", null)
+            .setNeutralButton("重新读取两分钟", null)
+            .create()
+        val refresh = object : Runnable {
+            override fun run() {
+                if (!dialog.isShowing) return
+                dialog.setMessage(diagnostics.vehicleSpeedDisplay())
+                handler.postDelayed(this, 1_000)
+            }
+        }
+        val lifecycle = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewDetachedFromWindow(view: View) { dialog.dismiss() }
+        }
+        addOnAttachStateChangeListener(lifecycle)
+        dialog.setOnDismissListener {
+            handler.removeCallbacks(refresh)
+            removeOnAttachStateChangeListener(lifecycle)
+        }
+        dialog.show()
+        dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            diagnostics.startVehicleSpeedPreview()
+        }
+        handler.post(refresh)
     }
 
     /** 「清空日志」：删掉日志文件，之后重新开始记。清完给一句话说明清掉了多少。 */

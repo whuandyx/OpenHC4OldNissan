@@ -28,3 +28,5 @@ vehicle2增加挡位/转向只读前置验证，尚未启用20km/h拦截。设�
 导出ZIP的应用事件包含vehicle_probe；封存现场增加root-vehicle.txt（UID及能力对照）、root-window.txt和root-vehicle-events.txt（仅从最近厂商日志提取固定数值，matched_events=0不表示车速0），各命令仍有结果properties。普通读取失败、Root失败、SDK缺失及未知单位都原样标记，不会当作已成功接入。详细规则、性能预算和真机待验证项见[NISSAN_360_SPEED_DRAFT.md](NISSAN_360_SPEED_DRAFT.md)。
 
 手动两分钟事件实验独立于11秒故障快照；只在点击车辆验证后启动，不自动常驻。读取现有GEAR/TURN_LIGHT/REVERSE等日志，未确认挡位/来源一律不用于拦截。详见[NISSAN_360_SPEED_DRAFT.md](NISSAN_360_SPEED_DRAFT.md)。
+
+vehicle3新增“实时车速对照→查看车速”：复用车辆采样缓存，不增加车辆RPC、不启动su；手动开启125秒普通读取，每秒刷新界面。显示原始值、错误状态和读取距今秒数，超过3秒标过期。读取年龄不等于MCU源新鲜度，禁止将显示值当作已标定km/h。关闭弹窗停止UI刷新，采样按原有限时结束；两分钟Root事件采集仍需单独点“采集现场”。

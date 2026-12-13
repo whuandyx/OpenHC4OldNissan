@@ -78,7 +78,7 @@ android {
         // 关掉正在等广播的 AUTO 会立刻收手。旧布尔键 connect_on_bluetooth 保留做迁移（开→车机客户端，关→关闭）。
         // 首页「快速回连」默认改成开。另修：GM-W（5.1 / API 22）点快速回连闪退（getAchievableFrameRatesFor 是
         // API 23 才有，抛 NoSuchMethodError 把连接线程带崩）。
-        versionCode = 324
+        versionCode = 325
         versionName = "0.3.6-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true
@@ -120,7 +120,7 @@ android {
             isDebuggable = false
             isJniDebuggable = false
             buildConfigField("boolean", "ROOT_USB_FALLBACK", "true")
-            versionNameSuffix = "-nissan-vehicle2"
+            versionNameSuffix = "-nissan-vehicle3"
             // 沿用当前已安装包的签名以覆盖升级，保留应用数据和配对；不代表启用调试。
             signingConfig = signingConfigs.getByName("debug")
         }

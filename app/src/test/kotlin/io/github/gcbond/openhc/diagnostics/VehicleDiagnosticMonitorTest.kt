@@ -23,17 +23,21 @@ class VehicleDiagnosticMonitorTest {
     @Test fun lateResultFromStoppedSessionCannotBePublishedInNewSession() {
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
         val calls = AtomicInteger(); val output = LinkedBlockingQueue<String>()
+        val display = LinkedBlockingQueue<String>()
         VehicleDiagnosticMonitor(read = {
             val call = calls.incrementAndGet()
             if (call == 1) { entered.countDown(); release.await(2, TimeUnit.SECONDS) }
             valid(call)
-        }, emit = { output.add(it) }, periodMs = 10).use { monitor ->
+        }, emit = { output.add(it) }, periodMs = 10,
+            onSample = { values, _ -> display.add(values.getValue("speed_raw")) }).use { monitor ->
             assertEquals(0, calls.get())
             monitor.setActive(true); assertTrue(entered.await(2, TimeUnit.SECONDS))
             monitor.setActive(false); monitor.setActive(true); release.countDown()
             val sample = output.sample()
             assertTrue(sample.contains("speed_raw=2"), sample)
             assertFalse(output.any { it.startsWith("vehicle_probe ") && it.contains("speed_raw=1 ") })
+            assertEquals("2", display.poll(2, TimeUnit.SECONDS))
+            assertFalse(display.contains("1"))
             monitor.setActive(false)
         }
     }

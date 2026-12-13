@@ -19,6 +19,7 @@ internal class VehicleDiagnosticMonitor(
     private val heartbeatMs: Long = 5_000,
     private val timeoutMs: Long = 500,
     private val failureBackoffMs: Long = 30_000,
+    private val onSample: (Map<String, String>, Long) -> Unit = { _, _ -> },
 ) : Closeable {
     private class Reading(val generation: Long, val started: Long, var reported: Boolean = false)
     private val lock = Any()
@@ -93,6 +94,7 @@ internal class VehicleDiagnosticMonitor(
         synchronized(lock) {
             if (reading === job) reading = null
             if (closed || !active || generation != job.generation) return
+            try { onSample(values, job.started) } catch (_: RuntimeException) { }
             val available = listOf("speed_status", "reverse_status", "avm_frame_status", "turn_light_status").any { values[it] == "ok" }
             if (!available) nextReadAt = now + failureBackoffMs
             if (payload != lastPayload || now - lastLogAt >= heartbeatMs) {

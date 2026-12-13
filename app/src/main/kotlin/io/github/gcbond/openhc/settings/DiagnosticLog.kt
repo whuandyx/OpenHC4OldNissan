@@ -26,6 +26,7 @@ object DiagnosticLog {
     @Volatile private var vehicleCaptureEnabled = true
     @Volatile private var manualVehicleUntil = 0L
     private var vehicleMonitor: VehicleDiagnosticMonitor? = null
+    @Volatile private var vehicleSpeedReading: io.github.gcbond.openhc.diagnostics.VehicleSpeedReading? = null
     private val vehicleCheckHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     private val finishVehicleCheck = Runnable { updateVehicleCapture() }
     fun setVersion(name: String, code: Int) { prefix = "v$name($code) " }
@@ -83,8 +84,7 @@ object DiagnosticLog {
     /** 手动两分钟车辆实验；覆盖360遮挡及投屏断开，完成后再导出。 */
     fun verifyVehicleSignals() {
         if (!enabled) return
-        manualVehicleUntil = android.os.SystemClock.elapsedRealtime() + 125_000
-        updateVehicleCapture()
+        startVehicleSpeedPreview()
         appContext?.let { context ->
             if (BuildConfig.ROOT_USB_FALLBACK && Build.VERSION.SDK_INT in 16..20)
                 io.github.gcbond.openhc.diagnostics.VehicleEventCapture.start(context, { enabled }) {
@@ -92,8 +92,21 @@ object DiagnosticLog {
                 }
         }
         incident("vehicle_readonly_check")
+    }
+
+    /** Reuses the ordinary background probe. Opening a speed display never starts su. */
+    fun startVehicleSpeedPreview() {
+        if (!enabled) return
+        manualVehicleUntil = android.os.SystemClock.elapsedRealtime() + 125_000
+        updateVehicleCapture()
         vehicleCheckHandler.removeCallbacks(finishVehicleCheck)
         vehicleCheckHandler.postDelayed(finishVehicleCheck, 125_050)
+    }
+
+    fun vehicleSpeedDisplay(): String {
+        if (!enabled) return "请先开启记录连接日志"
+        return vehicleSpeedReading?.display(android.os.SystemClock.elapsedRealtime())
+            ?: "等待车速读取…\n\n原始值，非已确认 km/h\n每秒读取一次；未连接HiCar也可使用。"
     }
 
     @Synchronized private fun updateVehicleCapture() {
@@ -104,6 +117,7 @@ object DiagnosticLog {
             val collector = VehicleSignalCollector(context)
             vehicleMonitor = VehicleDiagnosticMonitor(
                 read = collector::read,
+                onSample = { values, at -> vehicleSpeedReading = io.github.gcbond.openhc.diagnostics.VehicleSpeedReading.from(values, at) },
                 emit = { if (enabled) recorder?.record("OpenHC-VehicleProbe", prefix + it) },
                 clock = android.os.SystemClock::elapsedRealtime,
                 cpuClock = { try { android.os.Debug.threadCpuTimeNanos() } catch (_: RuntimeException) { -1 } },
