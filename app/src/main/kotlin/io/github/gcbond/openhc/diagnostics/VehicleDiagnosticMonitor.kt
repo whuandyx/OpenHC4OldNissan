@@ -84,7 +84,7 @@ internal class VehicleDiagnosticMonitor(
         val values = try { read() } catch (error: Exception) {
             mapOf("probe_status" to "error", "error_type" to error.javaClass.simpleName)
         }
-        val payload = values.entries.sortedBy { it.key }.take(40).joinToString(" ") {
+        val payload = values.entries.sortedBy { it.key }.take(48).joinToString(" ") {
             "${it.key.replace(KEY_CHARACTERS, "_").take(40)}=${it.value.replace(WHITESPACE, "_").take(180)}"
         }
         val now = clock()
@@ -93,7 +93,7 @@ internal class VehicleDiagnosticMonitor(
         synchronized(lock) {
             if (reading === job) reading = null
             if (closed || !active || generation != job.generation) return
-            val available = listOf("speed_status", "reverse_status", "avm_frame_status").any { values[it] == "ok" }
+            val available = listOf("speed_status", "reverse_status", "avm_frame_status", "turn_light_status").any { values[it] == "ok" }
             if (!available) nextReadAt = now + failureBackoffMs
             if (payload != lastPayload || now - lastLogAt >= heartbeatMs) {
                 safeEmit("vehicle_probe source=app read_only=true sampled_elapsed_ms=$now sample_duration_ms=${now - job.started} sample_over_budget=${now - job.started >= timeoutMs} sample_cpu_us=$cpuUs $payload")

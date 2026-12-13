@@ -274,3 +274,14 @@ audio12 已完成视频生命周期专项加固，详情与复现证据见 `docs
 - 源码构建点73d5636；完整验证44秒，1373项测试通过，失败/错误/跳过0，lintNissanRelease与assembleNissanRelease通过。非调试vehicle1/versionCode323，v1/v2签名通过且证书与原包一致。
 - APK：D:/git/openhc/OpenHC-0.3.6-android4-nissan-vehicle1.apk；SHA256：2d99a7fa681e789a6c8adc49a5a5e7639b5c440cee2e716acb82a39931c1895c。
 - 当前ADB无设备、无挂载U盘，未安装、未复制U盘、未测实车性能；本轮音视频/连接业务策略保持audio13。不要将自动测试通过解释为20km/h控制或实车性能已验证。
+
+
+## vehicle2：倒挡/转向区分证据与保守草案（2026-12-13）
+
+- 用户规则更新：真实倒车默认显示；未知挡位/来源/速度不拦截；仅新的非倒车触发判断>20，显示期间跨阈值不处理、阻止后降速不补弹。受阻期间挂R或证据失效必须放行；若没有独立可靠R挡更新，整套控制不启用。
+- 普通周期getter增加getTurnLight，共4个RPC；原值不解码，不从转向灯/共用REVERSE推断R。GEAR没有普通Binder getter。
+- 手动车辆验证延长为125秒（不依赖投屏持续），并仅在点击时开启一次120秒Root白名单事件跟随，保存GEAR/TURN_LIGHT/REVERSE等时间/原值。约130秒后导出，结果结束后才入日志；重复点击不并发启动。关闭诊断丢弃结果，已启动Root子进程限时退出，不承诺立即取消。
+- 跟随不清logcat、不注册厂商回调、不发MCU查询，按开启时间排除旧环形日志；约20KB输出上限，真实UID/匹配数/截断/状态均记录。没有事件不等于没有信号。正常投屏不自动常驻此Root采集。
+- 草案及Hook方案见docs/NISSAN_360_SPEED_DRAFT.md、docs/NISSAN_360_HOOK_PLAN.md；Hook未实现/未注入。只读专项调查确认共用信号和200ms重试风险，并核对AutoCore内部gear路径；仍需实车区分与来源健康验证。
+- 完整构建1分26秒，1376项测试通过，失败/错误/跳过0；包含转向未知不推断倒挡、原始事件白名单、过滤旧日志和跨年时间边界。lintNissanRelease、assembleNissanRelease通过，DEBUG=false、ROOT_USB_FALLBACK=true；v1/v2签名及证书匹配。
+- APK：D:/git/openhc/OpenHC-0.3.6-android4-nissan-vehicle2.apk，versionCode324；SHA256：254e7dc4d34c8e8beb00e2513a898b28036dba47ce491fe67d08aafad966d990。未安装/未实车验证；两分钟采集真实权限、时序和性能待测。

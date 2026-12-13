@@ -115,7 +115,7 @@ public final class VehicleReadOnlyProbe {
     }
 
     /**
-     * Minimal polling sample: exactly speed, reverse state and AVM frame type.
+     * Minimal polling sample: exactly speed, shared reverse state, AVM frame type and turn light.
      */
     public Map<String, String> sample() {
         return collect(false);
@@ -156,6 +156,12 @@ public final class VehicleReadOnlyProbe {
         addInteger(out, "speed_raw", "speed_status", speed);
         addBoolean(out, "reverse_active", "reverse_status", reverse);
         addInteger(out, "avm_frame", "avm_frame_status", frame);
+        ReadResult<Integer> turnLight = safely(new ReadOperation<Integer>() {
+            @Override public ReadResult<Integer> read() { return backend.getTurnLight(); }
+        });
+        addInteger(out, "turn_light_raw", "turn_light_status", turnLight);
+        out.put("trigger_source", "unknown");
+        out.put("physical_reverse", "unknown");
 
         if (includeCapabilities) {
             ReadResult<Boolean> quickReverse = safely(new ReadOperation<Boolean>() {
@@ -164,18 +170,15 @@ public final class VehicleReadOnlyProbe {
             ReadResult<Integer> cameraType = safely(new ReadOperation<Integer>() {
                 @Override public ReadResult<Integer> read() { return backend.getCameraType(); }
             });
-            ReadResult<Integer> turnLight = safely(new ReadOperation<Integer>() {
-                @Override public ReadResult<Integer> read() { return backend.getTurnLight(); }
-            });
             addBoolean(out, "quick_reverse_active", "quick_reverse_status", quickReverse);
             addInteger(out, "camera_type", "camera_type_status", cameraType);
-            addInteger(out, "turn_light_raw", "turn_light_status", turnLight);
             addSnapshotMetadata(out);
         }
 
         boolean complete = isOkStatus(out, "speed_status")
                 && isOkStatus(out, "reverse_status")
-                && isOkStatus(out, "avm_frame_status");
+                && isOkStatus(out, "avm_frame_status")
+                && isOkStatus(out, "turn_light_status");
         if (includeCapabilities) {
             complete = complete && isOkStatus(out, "quick_reverse_status")
                     && isOkStatus(out, "camera_type_status")

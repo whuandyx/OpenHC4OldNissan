@@ -80,14 +80,20 @@ object DiagnosticLog {
     fun incident(reason: String) { recorder?.incident(reason) }
     fun exportZip(destination: File): File { ensureRecorder(); return checkNotNull(recorder) { "诊断尚未初始化" }.exportZip(destination) }
 
-    /** 无需连接手机也可验证普通UID；只采10秒，现有故障封存机制负责一次root对照。 */
+    /** 手动两分钟车辆实验；覆盖360遮挡及投屏断开，完成后再导出。 */
     fun verifyVehicleSignals() {
         if (!enabled) return
-        manualVehicleUntil = android.os.SystemClock.elapsedRealtime() + 10_000
+        manualVehicleUntil = android.os.SystemClock.elapsedRealtime() + 125_000
         updateVehicleCapture()
+        appContext?.let { context ->
+            if (BuildConfig.ROOT_USB_FALLBACK && Build.VERSION.SDK_INT in 16..20)
+                io.github.gcbond.openhc.diagnostics.VehicleEventCapture.start(context, { enabled }) {
+                    recorder?.record("OpenHC-VehicleEvents", prefix + it)
+                }
+        }
         incident("vehicle_readonly_check")
         vehicleCheckHandler.removeCallbacks(finishVehicleCheck)
-        vehicleCheckHandler.postDelayed(finishVehicleCheck, 10_050)
+        vehicleCheckHandler.postDelayed(finishVehicleCheck, 125_050)
     }
 
     @Synchronized private fun updateVehicleCapture() {

@@ -34,7 +34,7 @@ class VehicleReadOnlyProbeTest {
 
         val result = VehicleReadOnlyProbe(backend).sample()
 
-        assertEquals(listOf("speed", "reverse", "frame"), backend.calls)
+        assertEquals(listOf("speed", "reverse", "frame", "turn_light"), backend.calls)
         assertEquals("-12", result["speed_raw"])
         assertEquals("ok", result["speed_status"])
         assertEquals("false", result["reverse_active"])
@@ -44,8 +44,23 @@ class VehicleReadOnlyProbeTest {
         assertEquals("unknown", result["speed_unit"])
         assertEquals("unknown", result["mcu_sample_age_ms"])
         assertEquals("not_exposed_by_oem_binder", result["gear_status"])
+        assertEquals("0", result["turn_light_raw"])
+        assertEquals("unknown", result["physical_reverse"])
+        assertEquals("unknown", result["trigger_source"])
         assertEquals("true", result["probe_read_only"])
         assertEquals("ok", result["probe_status"])
+    }
+
+    @Test fun unavailableTurnSignalNeverBecomesZeroOrAnInferredReverse() {
+        val result = VehicleReadOnlyProbe(FakeBackend(
+            reverse = VehicleReadOnlyProbe.ReadResult.success(true),
+            turnLight = VehicleReadOnlyProbe.ReadResult.failure(VehicleReadOnlyProbe.Status.PERMISSION_DENIED),
+        )).sample()
+        assertEquals("unknown", result["turn_light_raw"])
+        assertEquals("permission_denied", result["turn_light_status"])
+        assertEquals("unknown", result["physical_reverse"])
+        assertEquals("unknown", result["trigger_source"])
+        assertEquals("partial", result["probe_status"])
     }
 
     @Test
@@ -55,7 +70,7 @@ class VehicleReadOnlyProbeTest {
         val result = VehicleReadOnlyProbe(backend).snapshot()
 
         assertEquals(
-            listOf("speed", "reverse", "frame", "quick_reverse", "camera_type", "turn_light"),
+            listOf("speed", "reverse", "frame", "turn_light", "quick_reverse", "camera_type"),
             backend.calls,
         )
         assertEquals("true", result["quick_reverse_active"])

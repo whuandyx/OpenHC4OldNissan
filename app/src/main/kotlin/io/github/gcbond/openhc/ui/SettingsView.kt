@@ -1380,11 +1380,11 @@ internal class SettingsView(context: Context) : ScrollView(context) {
                             Toast.makeText(context, "已请求封存现场；连续触发会限频", Toast.LENGTH_SHORT).show()
                         } else Toast.makeText(context, "请先开启记录连接日志", Toast.LENGTH_SHORT).show()
                     }),
-                settingsRow(context, "车速与360信号验证", "封存车辆状态与窗口信息；本版仅采集，尚未启用20km/h限制",
+                settingsRow(context, "车速与360信号验证", "开始两分钟挡位/转向信号采集；完成后导出，本版不拦截",
                     actionButton(context, "采集现场") {
                         if (io.github.gcbond.openhc.settings.DiagnosticLog.isEnabled()) {
                             io.github.gcbond.openhc.settings.DiagnosticLog.verifyVehicleSignals()
-                            Toast.makeText(context, "已请求采集，稍后导出诊断包；连续触发会限频", Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, "已请求两分钟采集；请等约130秒再导出诊断包", Toast.LENGTH_LONG).show()
                         } else Toast.makeText(context, "请先开启记录连接日志", Toast.LENGTH_SHORT).show()
                     }), bluetooth, clear),
         )
