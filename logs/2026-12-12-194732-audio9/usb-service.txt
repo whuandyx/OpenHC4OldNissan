@@ -1,0 +1,15 @@
+USB Manager State:
+
+  USB Host State:
+
+  Settings for user 0:
+
+    Device permissions:
+
+    Accessory permissions:
+
+    Device preferences:
+
+      DeviceFilter[mVendorId=4817,mProductId=4222,mClass=0,mSubclass=0,mProtocol=0]: io.github.gcbond.openhc
+
+    Accessory preferences:

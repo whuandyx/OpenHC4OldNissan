@@ -1,0 +1,83 @@
+{
+  "redacted_files": {
+    "activities.txt": {
+      "redacted_lines": 0,
+      "lines": 660
+    },
+    "anr-traces.txt": {
+      "redacted_lines": 0,
+      "lines": 6768
+    },
+    "audio-flinger.txt": {
+      "redacted_lines": 0,
+      "lines": 276
+    },
+    "audio-service.txt": {
+      "redacted_lines": 1,
+      "lines": 132
+    },
+    "cpu.txt": {
+      "redacted_lines": 0,
+      "lines": 62
+    },
+    "device-context.txt": {
+      "redacted_lines": 0,
+      "lines": 16
+    },
+    "dmesg.txt": {
+      "redacted_lines": 18,
+      "lines": 8599
+    },
+    "logcat-all.txt": {
+      "redacted_lines": 0,
+      "lines": 2
+    },
+    "logcat-events.txt": {
+      "redacted_lines": 7,
+      "lines": 1456
+    },
+    "logcat-main-system.txt": {
+      "redacted_lines": 828,
+      "lines": 24400
+    },
+    "media-player.txt": {
+      "redacted_lines": 0,
+      "lines": 68
+    },
+    "openhc-diagnostic.txt": {
+      "redacted_lines": 5,
+      "lines": 2347
+    },
+    "openhc-memory.txt": {
+      "redacted_lines": 0,
+      "lines": 66
+    },
+    "openhc-package.txt": {
+      "redacted_lines": 0,
+      "lines": 176
+    },
+    "README.txt": {
+      "redacted_lines": 0,
+      "lines": 9
+    },
+    "tombstones-index.txt": {
+      "redacted_lines": 0,
+      "lines": 20
+    },
+    "top-threads.txt": {
+      "redacted_lines": 0,
+      "lines": 74
+    },
+    "usb-service.txt": {
+      "redacted_lines": 0,
+      "lines": 16
+    }
+  },
+  "mac_alias_count": 3,
+  "ip_alias_count": 9,
+  "excluded": [
+    "logcat-radio.txt",
+    "original SHA256.csv"
+  ],
+  "note": "No identifier alias mapping is published."
+}

@@ -1,0 +1,659 @@
+ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+
+  Stack #0:
+
+    Task id #9
+
+    * TaskRecord{2ca74fa8 #9 A=com.android.systemui U=0 sz=1}
+
+      numActivities=1 rootWasReset=false userId=0 mTaskType=2 numFullscreen=1 mOnTopOfHome=false
+
+      affinity=com.android.systemui
+
+      intent={act=com.android.systemui.recent.action.TOGGLE_RECENTS flg=0x10c00000 cmp=com.android.systemui/.recent.RecentsActivity}
+
+      realActivity=com.android.systemui/.recent.RecentsActivity
+
+      Activities=[ActivityRecord{2c6b0900 u0 com.android.systemui/.recent.RecentsActivity t9}]
+
+      askedCompatMode=false
+
+      lastThumbnail=android.graphics.Bitmap@2cce6d48 lastDescription=null
+
+      lastActiveTime=1219026 (inactive for 54s)
+
+      * Hist #0: ActivityRecord{2c6b0900 u0 com.android.systemui/.recent.RecentsActivity t9}
+
+          packageName=com.android.systemui processName=com.android.systemui
+
+          launchedFromUid=10007 launchedFromPackage=com.android.systemui userId=0
+
+          app=ProcessRecord{2c9b1528 580:com.android.systemui/u0a7}
+
+          Intent { act=com.android.systemui.recent.action.TOGGLE_RECENTS flg=0x10800000 cmp=com.android.systemui/.recent.RecentsActivity bnds=[1066,302][1274,432] (has extras) }
+
+          frontOfTask=true task=TaskRecord{2ca74fa8 #9 A=com.android.systemui U=0 sz=1}
+
+          taskAffinity=com.android.systemui
+
+          realActivity=com.android.systemui/.recent.RecentsActivity
+
+          baseDir=/system/priv-app/SystemUI.apk
+
+          dataDir=/data/data/com.android.systemui
+
+          stateNotNeeded=false componentSpecified=true mActivityType=2
+
+          compat={160dpi always-compat} labelRes=0x7f0b0080 icon=0x10804ab theme=0x7f0f0000
+
+          config={1.0 ?mcc?mnc zh_CN ldltr sw720dp w1280dp h622dp 160dpi lrg long land finger -keyb/v/h -nav/h s.5}
+
+          launchFailed=false launchCount=0 lastLaunchTime=-11m21s176ms
+
+          haveState=true icicle=Bundle[mParcelledData.dataSize=44]
+
+          state=STOPPED stopped=true delayedResume=false finishing=false
+
+          keysPaused=false inHistory=true visible=false sleeping=false idle=true
+
+          fullscreen=true noDisplay=false immersive=false launchMode=3
+
+          frozenBeforeDestroy=false thumbnailNeeded=false forceNewConfig=false
+
+          mActivityType=RECENTS_ACTIVITY_TYPE
+
+          thumbHolder: 2ca74fa8 bm=android.graphics.Bitmap@2cce6d48 desc=null
+
+          waitingVisible=false nowVisible=false lastVisibleTime=-55s972ms
+
+    Task id #1
+
+    * TaskRecord{2ca25aa8 #1 A=com.hsae.d531mc.launcher U=0 sz=1}
+
+      numActivities=1 rootWasReset=true userId=0 mTaskType=1 numFullscreen=1 mOnTopOfHome=true
+
+      affinity=com.hsae.d531mc.launcher
+
+      intent={act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10600000 cmp=com.hsae.d531mc.launcher/.LauncherActivity}
+
+      realActivity=com.hsae.d531mc.launcher/.LauncherActivity
+
+      Activities=[ActivityRecord{2c8d0768 u0 com.hsae.d531mc.launcher/.LauncherActivity t1}]
+
+      askedCompatMode=false
+
+      lastThumbnail=android.graphics.Bitmap@2cc317d0 lastDescription=null
+
+      lastActiveTime=226248 (inactive for 1047s)
+
+      * Hist #0: ActivityRecord{2c8d0768 u0 com.hsae.d531mc.launcher/.LauncherActivity t1}
+
+          packageName=com.hsae.d531mc.launcher processName=com.hsae.d531mc.launcher
+
+          launchedFromUid=0 launchedFromPackage=null userId=0
+
+          app=ProcessRecord{2c9cf568 711:com.hsae.d531mc.launcher/1000}
+
+          Intent { act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10000000 cmp=com.hsae.d531mc.launcher/.LauncherActivity }
+
+          frontOfTask=true task=TaskRecord{2ca25aa8 #1 A=com.hsae.d531mc.launcher U=0 sz=1}
+
+          taskAffinity=com.hsae.d531mc.launcher
+
+          realActivity=com.hsae.d531mc.launcher/.LauncherActivity
+
+          baseDir=/system/app/Launcher.apk
+
+          dataDir=/data/user/0/com.hsae.d531mc.launcher
+
+          stateNotNeeded=true componentSpecified=false mActivityType=1
+
+          compat={160dpi always-compat} labelRes=0x7f080000 icon=0x7f02003b theme=0x7f0a0002
+
+          config={1.0 ?mcc?mnc zh_CN ldltr sw720dp w1280dp h622dp 160dpi lrg long land finger -keyb/v/h -nav/h s.5}
+
+          launchFailed=false launchCount=0 lastLaunchTime=-20m56s123ms
+
+          haveState=true icicle=Bundle[mParcelledData.dataSize=1420]
+
+          state=STOPPED stopped=true delayedResume=false finishing=false
+
+          keysPaused=false inHistory=true visible=false sleeping=false idle=true
+
+          fullscreen=true noDisplay=false immersive=false launchMode=3
+
+          frozenBeforeDestroy=false thumbnailNeeded=false forceNewConfig=false
+
+          mActivityType=HOME_ACTIVITY_TYPE
+
+          thumbHolder: 2ca25aa8 bm=android.graphics.Bitmap@2cc317d0 desc=null
+
+          waitingVisible=false nowVisible=false lastVisibleTime=-17m29s192ms
+
+
+
+    Running activities (most recent first):
+
+      TaskRecord{2ca74fa8 #9 A=com.android.systemui U=0 sz=1}
+
+        Run #1: ActivityRecord{2c6b0900 u0 com.android.systemui/.recent.RecentsActivity t9}
+
+      TaskRecord{2ca25aa8 #1 A=com.hsae.d531mc.launcher U=0 sz=1}
+
+        Run #0: ActivityRecord{2c8d0768 u0 com.hsae.d531mc.launcher/.LauncherActivity t1}
+
+
+
+    mLastPausedActivity: ActivityRecord{2c6b0900 u0 com.android.systemui/.recent.RecentsActivity t9}
+
+
+
+  Stack #1:
+
+    Task id #5
+
+    * TaskRecord{2cb26608 #5 A=com.hsae.d531mc.dadiagnose U=0 sz=1}
+
+      numActivities=1 rootWasReset=false userId=0 mTaskType=0 numFullscreen=1 mOnTopOfHome=true
+
+      affinity=com.hsae.d531mc.dadiagnose
+
+      intent={act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity bnds=[818,326][1026,456]}
+
+      realActivity=com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity
+
+      Activities=[ActivityRecord{2cabc6c8 u0 com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity t5}]
+
+      askedCompatMode=false
+
+      lastThumbnail=null lastDescription=null
+
+      lastActiveTime=1219044 (inactive for 54s)
+
+      * Hist #0: ActivityRecord{2cabc6c8 u0 com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity t5}
+
+          packageName=com.hsae.d531mc.dadiagnose processName=com.hsae.d531mc.dadiagnose
+
+          launchedFromUid=1000 launchedFromPackage=com.hsae.d531mc.systemsetting userId=0
+
+          app=ProcessRecord{2ca80310 2020:com.hsae.d531mc.dadiagnose/1000}
+
+          Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity bnds=[818,326][1026,456] }
+
+          frontOfTask=true task=TaskRecord{2cb26608 #5 A=com.hsae.d531mc.dadiagnose U=0 sz=1}
+
+          taskAffinity=com.hsae.d531mc.dadiagnose
+
+          realActivity=com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity
+
+          baseDir=/system/app/DaDiagnose.apk
+
+          dataDir=/data/data/com.hsae.d531mc.dadiagnose
+
+          stateNotNeeded=false componentSpecified=true mActivityType=0
+
+          compat={160dpi always-compat} labelRes=0x7f060000 icon=0x7f02001d theme=0x1030007
+
+          config={1.0 ?mcc?mnc zh_CN ldltr sw720dp w1280dp h622dp 160dpi lrg long land finger -keyb/v/h -nav/h s.5}
+
+          launchFailed=false launchCount=0 lastLaunchTime=-17m13s159ms
+
+          haveState=false icicle=null
+
+          state=RESUMED stopped=false delayedResume=false finishing=false
+
+          keysPaused=false inHistory=true visible=true sleeping=false idle=true
+
+          fullscreen=true noDisplay=false immersive=false launchMode=2
+
+          frozenBeforeDestroy=false thumbnailNeeded=false forceNewConfig=false
+
+          mActivityType=APPLICATION_ACTIVITY_TYPE
+
+          thumbHolder: 2cb26608 bm=null desc=null
+
+          waitingVisible=false nowVisible=true lastVisibleTime=-53s793ms
+
+
+
+    Task id #6
+
+    * TaskRecord{2cb6e878 #6 A=io.github.gcbond.openhc U=0 sz=1}
+
+      numActivities=1 rootWasReset=true userId=0 mTaskType=0 numFullscreen=1 mOnTopOfHome=false
+
+      affinity=io.github.gcbond.openhc
+
+      intent={act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10600000 cmp=io.github.gcbond.openhc/.MainActivity}
+
+      realActivity=io.github.gcbond.openhc/.MainActivity
+
+      Activities=[ActivityRecord{2cb2fe58 u0 io.github.gcbond.openhc/.MainActivity t6}]
+
+      askedCompatMode=false
+
+      lastThumbnail=android.graphics.Bitmap@2ccdb528 lastDescription=null
+
+      lastActiveTime=1216581 (inactive for 56s)
+
+      * Hist #0: ActivityRecord{2cb2fe58 u0 io.github.gcbond.openhc/.MainActivity t6}
+
+          packageName=io.github.gcbond.openhc processName=io.github.gcbond.openhc
+
+          launchedFromUid=0 launchedFromPackage=null userId=0
+
+          app=ProcessRecord{2cb5bd08 2783:io.github.gcbond.openhc/u0a43}
+
+          Intent { flg=0x10000000 cmp=io.github.gcbond.openhc/.MainActivity }
+
+          frontOfTask=true task=TaskRecord{2cb6e878 #6 A=io.github.gcbond.openhc U=0 sz=1}
+
+          taskAffinity=io.github.gcbond.openhc
+
+          realActivity=io.github.gcbond.openhc/.MainActivity
+
+          baseDir=/data/app/io.github.gcbond.openhc-1.apk
+
+          dataDir=/data/data/io.github.gcbond.openhc
+
+          stateNotNeeded=false componentSpecified=true mActivityType=0
+
+          compat={160dpi always-compat} labelRes=0x7f08000d icon=0x7f040006 theme=0x7f090000
+
+          config={1.0 ?mcc?mnc zh_CN ldltr sw720dp w1280dp h622dp 160dpi lrg long land finger -keyb/v/h -nav/h s.5}
+
+          launchFailed=false launchCount=0 lastLaunchTime=-12m57s244ms
+
+          haveState=true icicle=Bundle[mParcelledData.dataSize=204]
+
+          state=STOPPED stopped=true delayedResume=false finishing=false
+
+          keysPaused=false inHistory=true visible=false sleeping=false idle=true
+
+          fullscreen=true noDisplay=false immersive=false launchMode=1
+
+          frozenBeforeDestroy=false thumbnailNeeded=false forceNewConfig=false
+
+          mActivityType=APPLICATION_ACTIVITY_TYPE
+
+          thumbHolder: 2cb6e878 bm=android.graphics.Bitmap@2ccdb528 desc=null
+
+          waitingVisible=false nowVisible=false lastVisibleTime=-1m16s941ms
+
+
+
+    Task id #4
+
+    * TaskRecord{2c801ce0 #4 A=com.hsae.d531mc.systemsetting U=0 sz=2}
+
+      numActivities=2 rootWasReset=true userId=0 mTaskType=0 numFullscreen=2 mOnTopOfHome=true
+
+      affinity=com.hsae.d531mc.systemsetting
+
+      intent={flg=0x10200000 cmp=com.hsae.d531mc.systemsetting/.SystemSettingsActivity}
+
+      realActivity=com.hsae.d531mc.systemsetting/.SystemSettingsActivity
+
+      Activities=[ActivityRecord{2ca40b18 u0 com.hsae.d531mc.systemsetting/.SystemSettingsActivity t4}, ActivityRecord{2caa7ed0 u0 com.hsae.d531mc.systemsetting/.system.activity.VersionInfoActivity t4}]
+
+      askedCompatMode=false
+
+      lastThumbnail=android.graphics.Bitmap@2cbe33c0 lastDescription=null
+
+      lastActiveTime=239956 (inactive for 1033s)
+
+      * Hist #1: ActivityRecord{2caa7ed0 u0 com.hsae.d531mc.systemsetting/.system.activity.VersionInfoActivity t4}
+
+          packageName=com.hsae.d531mc.systemsetting processName=com.hsae.d531mc.systemsetting
+
+          launchedFromUid=1000 launchedFromPackage=com.hsae.d531mc.systemsetting userId=0
+
+          app=ProcessRecord{2c9d9238 847:com.hsae.d531mc.systemsetting/1000}
+
+          Intent { cmp=com.hsae.d531mc.systemsetting/.system.activity.VersionInfoActivity }
+
+          frontOfTask=false task=TaskRecord{2c801ce0 #4 A=com.hsae.d531mc.systemsetting U=0 sz=2}
+
+          taskAffinity=com.hsae.d531mc.systemsetting
+
+          realActivity=com.hsae.d531mc.systemsetting/.system.activity.VersionInfoActivity
+
+          baseDir=/system/app/SystemSetting.apk
+
+          dataDir=/data/data/com.hsae.d531mc.systemsetting
+
+          stateNotNeeded=false componentSpecified=true mActivityType=0
+
+          compat={160dpi always-compat} labelRes=0x7f080000 icon=0x7f020041 theme=0x7f0a0002
+
+          config={1.0 ?mcc?mnc zh_CN ldltr sw720dp w1280dp h622dp 160dpi lrg long land finger -keyb/v/h -nav/h s.5}
+
+          launchFailed=false launchCount=0 lastLaunchTime=-17m21s198ms
+
+          haveState=true icicle=Bundle[mParcelledData.dataSize=1116]
+
+          state=STOPPED stopped=true delayedResume=false finishing=false
+
+          keysPaused=false inHistory=true visible=false sleeping=false idle=true
+
+          fullscreen=true noDisplay=false immersive=false launchMode=2
+
+          frozenBeforeDestroy=false thumbnailNeeded=false forceNewConfig=false
+
+          mActivityType=APPLICATION_ACTIVITY_TYPE
+
+          thumbHolder: 2c801ce0 bm=android.graphics.Bitmap@2cbe33c0 desc=null
+
+          waitingVisible=false nowVisible=false lastVisibleTime=-17m20s452ms
+
+      * Hist #0: ActivityRecord{2ca40b18 u0 com.hsae.d531mc.systemsetting/.SystemSettingsActivity t4}
+
+          packageName=com.hsae.d531mc.systemsetting processName=com.hsae.d531mc.systemsetting
+
+          launchedFromUid=1000 launchedFromPackage=com.hsae.d531mc.launcher userId=0
+
+          app=ProcessRecord{2c9d9238 847:com.hsae.d531mc.systemsetting/1000}
+
+          Intent { flg=0x10200000 cmp=com.hsae.d531mc.systemsetting/.SystemSettingsActivity (has extras) }
+
+          frontOfTask=true task=TaskRecord{2c801ce0 #4 A=com.hsae.d531mc.systemsetting U=0 sz=2}
+
+          taskAffinity=com.hsae.d531mc.systemsetting
+
+          realActivity=com.hsae.d531mc.systemsetting/.SystemSettingsActivity
+
+          baseDir=/system/app/SystemSetting.apk
+
+          dataDir=/data/data/com.hsae.d531mc.systemsetting
+
+          stateNotNeeded=false componentSpecified=true mActivityType=0
+
+          compat={160dpi always-compat} labelRes=0x7f080000 icon=0x7f020041 theme=0x7f0a0003
+
+          config={1.0 ?mcc?mnc zh_CN ldltr sw720dp w1280dp h622dp 160dpi lrg long land finger -keyb/v/h -nav/h s.5}
+
+          launchFailed=false launchCount=0 lastLaunchTime=-17m26s967ms
+
+          haveState=true icicle=Bundle[mParcelledData.dataSize=4520]
+
+          state=STOPPED stopped=true delayedResume=false finishing=false
+
+          keysPaused=false inHistory=true visible=false sleeping=false idle=true
+
+          fullscreen=true noDisplay=false immersive=false launchMode=2
+
+          frozenBeforeDestroy=false thumbnailNeeded=false forceNewConfig=false
+
+          mActivityType=APPLICATION_ACTIVITY_TYPE
+
+          thumbHolder: 2c801ce0 bm=android.graphics.Bitmap@2cbe33c0 desc=null
+
+          waitingVisible=false nowVisible=false lastVisibleTime=-17m25s619ms
+
+
+
+    Task id #13
+
+    * TaskRecord{2c9e0ba8 #13 A=com.hsae.d531mc.vm U=0 sz=1}
+
+      numActivities=1 rootWasReset=false userId=0 mTaskType=0 numFullscreen=1 mOnTopOfHome=false
+
+      affinity=com.hsae.d531mc.vm
+
+      intent={flg=0x10400000 cmp=com.hsae.d531mc.vm/.ReverseActivity}
+
+      realActivity=com.hsae.d531mc.vm/.ReverseActivity
+
+      Activities=[ActivityRecord{2cb9f450 u0 com.hsae.d531mc.vm/.ReverseActivity t13}]
+
+      askedCompatMode=false
+
+      lastThumbnail=android.graphics.Bitmap@2cca1888 lastDescription=null
+
+      lastActiveTime=1195783 (inactive for 77s)
+
+      * Hist #0: ActivityRecord{2cb9f450 u0 com.hsae.d531mc.vm/.ReverseActivity t13}
+
+          packageName=com.hsae.d531mc.vm processName=com.hsae.d531mc.vm
+
+          launchedFromUid=1000 launchedFromPackage=com.hsae.d531mc.vm userId=0
+
+          app=ProcessRecord{2ca5b448 682:com.hsae.d531mc.vm/1000}
+
+          Intent { flg=0x10000000 cmp=com.hsae.d531mc.vm/.ReverseActivity }
+
+          frontOfTask=true task=TaskRecord{2c9e0ba8 #13 A=com.hsae.d531mc.vm U=0 sz=1}
+
+          taskAffinity=com.hsae.d531mc.vm
+
+          realActivity=com.hsae.d531mc.vm/.ReverseActivity
+
+          baseDir=/system/app/ViewMonitor.apk
+
+          dataDir=/data/data/com.hsae.d531mc.vm
+
+          stateNotNeeded=false componentSpecified=true mActivityType=0
+
+          compat={160dpi always-compat} labelRes=0x7f060000 icon=0x7f02001e theme=0x7f070002
+
+          config={1.0 ?mcc?mnc zh_CN ldltr sw720dp w1280dp h622dp 160dpi lrg long land finger -keyb/v/h -nav/h s.5}
+
+          launchFailed=false launchCount=0 lastLaunchTime=-9m45s242ms
+
+          haveState=true icicle=Bundle[mParcelledData.dataSize=204]
+
+          state=STOPPED stopped=true delayedResume=false finishing=false
+
+          keysPaused=false inHistory=true visible=false sleeping=false idle=true
+
+          fullscreen=true noDisplay=false immersive=false launchMode=2
+
+          frozenBeforeDestroy=false thumbnailNeeded=false forceNewConfig=false
+
+          mActivityType=APPLICATION_ACTIVITY_TYPE
+
+          thumbHolder: 2c9e0ba8 bm=android.graphics.Bitmap@2cca1888 desc=null
+
+          waitingVisible=false nowVisible=false lastVisibleTime=-2m1s111ms
+
+
+
+    Running activities (most recent first):
+
+      TaskRecord{2cb26608 #5 A=com.hsae.d531mc.dadiagnose U=0 sz=1}
+
+        Run #4: ActivityRecord{2cabc6c8 u0 com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity t5}
+
+      TaskRecord{2cb6e878 #6 A=io.github.gcbond.openhc U=0 sz=1}
+
+        Run #3: ActivityRecord{2cb2fe58 u0 io.github.gcbond.openhc/.MainActivity t6}
+
+      TaskRecord{2c9e0ba8 #13 A=com.hsae.d531mc.vm U=0 sz=1}
+
+        Run #2: ActivityRecord{2cb9f450 u0 com.hsae.d531mc.vm/.ReverseActivity t13}
+
+      TaskRecord{2c801ce0 #4 A=com.hsae.d531mc.systemsetting U=0 sz=2}
+
+        Run #1: ActivityRecord{2caa7ed0 u0 com.hsae.d531mc.systemsetting/.system.activity.VersionInfoActivity t4}
+
+        Run #0: ActivityRecord{2ca40b18 u0 com.hsae.d531mc.systemsetting/.SystemSettingsActivity t4}
+
+
+
+    mResumedActivity: ActivityRecord{2cabc6c8 u0 com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity t5}
+
+    mLastPausedActivity: ActivityRecord{2cb2fe58 u0 io.github.gcbond.openhc/.MainActivity t6}
+
+
+
+  mFocusedActivity: ActivityRecord{2cabc6c8 u0 com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity t5}
+
+  mDismissKeyguardOnNextActivity=false
+
+  mFocusedStack=ActivityStack{2cb60ce8 stackId=2, 4 tasks} mStackState=STACK_STATE_HOME_IN_BACK
+
+  mSleepTimeout=false
+
+  mCurTaskId=13
+
+  mUserStackInFront={}
+
+
+
+  Recent tasks:
+
+  * Recent #0: TaskRecord{2cb26608 #5 A=com.hsae.d531mc.dadiagnose U=0 sz=1}
+
+    numActivities=1 rootWasReset=false userId=0 mTaskType=0 numFullscreen=1 mOnTopOfHome=true
+
+    affinity=com.hsae.d531mc.dadiagnose
+
+    intent={act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity bnds=[818,326][1026,456]}
+
+    realActivity=com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity
+
+    Activities=[ActivityRecord{2cabc6c8 u0 com.hsae.d531mc.dadiagnose/.MainDiagnoseActivity t5}]
+
+    askedCompatMode=false
+
+    lastThumbnail=null lastDescription=null
+
+    lastActiveTime=1219044 (inactive for 54s)
+
+  * Recent #1: TaskRecord{2ca74fa8 #9 A=com.android.systemui U=0 sz=1}
+
+    numActivities=1 rootWasReset=false userId=0 mTaskType=2 numFullscreen=1 mOnTopOfHome=false
+
+    affinity=com.android.systemui
+
+    intent={act=com.android.systemui.recent.action.TOGGLE_RECENTS flg=0x10c00000 cmp=com.android.systemui/.recent.RecentsActivity}
+
+    realActivity=com.android.systemui/.recent.RecentsActivity
+
+    Activities=[ActivityRecord{2c6b0900 u0 com.android.systemui/.recent.RecentsActivity t9}]
+
+    askedCompatMode=false
+
+    lastThumbnail=android.graphics.Bitmap@2cce6d48 lastDescription=null
+
+    lastActiveTime=1219026 (inactive for 54s)
+
+  * Recent #2: TaskRecord{2cb6e878 #6 A=io.github.gcbond.openhc U=0 sz=1}
+
+    numActivities=1 rootWasReset=true userId=0 mTaskType=0 numFullscreen=1 mOnTopOfHome=false
+
+    affinity=io.github.gcbond.openhc
+
+    intent={act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10600000 cmp=io.github.gcbond.openhc/.MainActivity}
+
+    realActivity=io.github.gcbond.openhc/.MainActivity
+
+    Activities=[ActivityRecord{2cb2fe58 u0 io.github.gcbond.openhc/.MainActivity t6}]
+
+    askedCompatMode=false
+
+    lastThumbnail=android.graphics.Bitmap@2ccdb528 lastDescription=null
+
+    lastActiveTime=1216581 (inactive for 56s)
+
+  * Recent #3: TaskRecord{2c9e0ba8 #13 A=com.hsae.d531mc.vm U=0 sz=1}
+
+    numActivities=1 rootWasReset=false userId=0 mTaskType=0 numFullscreen=1 mOnTopOfHome=false
+
+    affinity=com.hsae.d531mc.vm
+
+    intent={flg=0x10400000 cmp=com.hsae.d531mc.vm/.ReverseActivity}
+
+    realActivity=com.hsae.d531mc.vm/.ReverseActivity
+
+    Activities=[ActivityRecord{2cb9f450 u0 com.hsae.d531mc.vm/.ReverseActivity t13}]
+
+    askedCompatMode=false
+
+    lastThumbnail=android.graphics.Bitmap@2cca1888 lastDescription=null
+
+    lastActiveTime=1195783 (inactive for 77s)
+
+  * Recent #4: TaskRecord{2cbf9c18 #12 A=eu.chainfire.supersu U=0 sz=0}
+
+    affinity=eu.chainfire.supersu
+
+    intent={act=android.intent.action.MAIN flg=0x50840000 cmp=eu.chainfire.supersu/.PromptActivity}
+
+    realActivity=eu.chainfire.supersu/.PromptActivity
+
+    Activities=[]
+
+    askedCompatMode=false
+
+    lastThumbnail=android.graphics.Bitmap@2caa8fa8 lastDescription=null
+
+    lastActiveTime=639255 (inactive for 634s)
+
+  * Recent #5: TaskRecord{2c96f2c0 #7 A=com.estrongs.android.pop.app.InstallMonitorActivity U=0 sz=0}
+
+    affinity=com.estrongs.android.pop.app.InstallMonitorActivity
+
+    intent={flg=0x10800000 cmp=com.estrongs.android.pop/.app.InstallMonitorActivity}
+
+    realActivity=com.estrongs.android.pop/.app.InstallMonitorActivity
+
+    Activities=[]
+
+    askedCompatMode=false
+
+    lastThumbnail=null lastDescription=null
+
+    lastActiveTime=499774 (inactive for 773s)
+
+  * Recent #6: TaskRecord{2c801ce0 #4 A=com.hsae.d531mc.systemsetting U=0 sz=2}
+
+    numActivities=2 rootWasReset=true userId=0 mTaskType=0 numFullscreen=2 mOnTopOfHome=true
+
+    affinity=com.hsae.d531mc.systemsetting
+
+    intent={flg=0x10200000 cmp=com.hsae.d531mc.systemsetting/.SystemSettingsActivity}
+
+    realActivity=com.hsae.d531mc.systemsetting/.SystemSettingsActivity
+
+    Activities=[ActivityRecord{2ca40b18 u0 com.hsae.d531mc.systemsetting/.SystemSettingsActivity t4}, ActivityRecord{2caa7ed0 u0 com.hsae.d531mc.systemsetting/.system.activity.VersionInfoActivity t4}]
+
+    askedCompatMode=false
+
+    lastThumbnail=android.graphics.Bitmap@2cbe33c0 lastDescription=null
+
+    lastActiveTime=239956 (inactive for 1033s)
+
+  * Recent #7: TaskRecord{2ca25aa8 #1 A=com.hsae.d531mc.launcher U=0 sz=1}
+
+    numActivities=1 rootWasReset=true userId=0 mTaskType=1 numFullscreen=1 mOnTopOfHome=true
+
+    affinity=com.hsae.d531mc.launcher
+
+    intent={act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10600000 cmp=com.hsae.d531mc.launcher/.LauncherActivity}
+
+    realActivity=com.hsae.d531mc.launcher/.LauncherActivity
+
+    Activities=[ActivityRecord{2c8d0768 u0 com.hsae.d531mc.launcher/.LauncherActivity t1}]
+
+    askedCompatMode=false
+
+    lastThumbnail=android.graphics.Bitmap@2cc317d0 lastDescription=null
+
+    lastActiveTime=226248 (inactive for 1047s)
+
+  * Recent #8: TaskRecord{2caaa820 #2 A=cn.manstep.phonemirrorBox U=0 sz=0}
+
+    affinity=cn.manstep.phonemirrorBox
+
+    intent={flg=0x10800000 cmp=cn.manstep.phonemirrorBox/.Main1Activity}
+
+    realActivity=cn.manstep.phonemirrorBox/.Main1Activity
+
+    Activities=[]
+
+    askedCompatMode=false
+
+    lastThumbnail=null lastDescription=null
+
+    lastActiveTime=57841 (inactive for 1215s)

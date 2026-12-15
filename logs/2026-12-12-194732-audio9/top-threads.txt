@@ -1,0 +1,73 @@
+
+
+
+
+
+
+User 25%, System 9%, IOW 0%, IRQ 0%
+
+User 156 + Nice 1 + Sys 58 + Idle 408 + IOW 0 + IRQ 0 + SIRQ 3 = 626
+
+
+
+  PID   TID PR CPU% S     VSS     RSS PCY UID      Thread          Proc
+
+ 1291  2299  1  19% R 1120600K 173564K  fg u0_a27   Map-Logical-0   com.autonavi.amapauto
+
+ 3625  3625  0   3% R   1672K    752K     root     top             top
+
+ 1291  1293  1   1% S 1120600K 173564K  fg u0_a27   GC              com.autonavi.amapauto
+
+ 1291  2297  1   0% S 1120600K 173564K  fg u0_a27   GNaviMap-GL-0   com.autonavi.amapauto
+
+ 1231  1319  1   0% S 949736K 192856K  fg u0_a35   mThreadAudioWri com.iflytek.cutefly.speechclient
+
+  381   695  0   0% S 857396K  47188K  fg system   gps thread      system_server
+
+ 2207  2215  0   0% S 651456K   6528K  bg u0_a38   car:pushservice com.szlanyou.icar:pushservice
+
+ 1291  1413  0   0% S 1120600K 173564K  fg u0_a27   GFrameAppMsgThr com.autonavi.amapauto
+
+ 1291  2271  0   0% S 1120600K 173564K  fg u0_a27   GPosService     com.autonavi.amapauto
+
+ 1231  1368  1   0% S 949736K 192856K  bg u0_a35   mThreadAudioWri com.iflytek.cutefly.speechclient
+
+  138  3330  0   0% S 194144K  10584K  fg media    C2-0-CallbkProc /system/bin/mediaserver
+
+ 2446  2495  1   0% S 651008K  17292K  bg system   mainproducer_th com.hsae.d531mc.logservice
+
+  381   415  0   0% S 857396K  47188K  fg system   ActivityManager system_server
+
+  577   577  0   0% S    928K    460K     root     dhcp_tcu.sh     /system/bin/sh
+
+ 1291  1469  0   0% S 1120600K 173564K  fg u0_a27   bl_ping         com.autonavi.amapauto
+
+  580   580  0   0% S 804796K  50916K  fg u0_a7    ndroid.systemui com.android.systemui
+
+  703   757  0   0% S 792144K  27084K  fg system   Binder_2        com.hsae.core
+
+ 1291  1309  1   0% S 1120600K 173564K  fg u0_a27   Binder_1        com.autonavi.amapauto
+
+    8     8  0   0% R      0K      0K     root     rcu_preempt
+
+ 1291  2340  1   0% S 1120600K 173564K  fg u0_a27   hsl_async       com.autonavi.amapauto
+
+  381  1194  0   0% S 857396K  47188K  fg system   Binder_B        system_server
+
+  762   762  0   0% S 645312K  20676K  fg u0_a22   c.userbehaviors com.hsae.d531mc.userbehaviors
+
+ 1291  2358  0   0% S 1120600K 173564K  fg u0_a27   ALQueMgr0x69cbb com.autonavi.amapauto
+
+ 2207  2210  0   0% S 651456K   6528K  bg u0_a38   car:pushservice com.szlanyou.icar:pushservice
+
+  381   421  1   0% S 857396K  47188K  bg system   android.bg      system_server
+
+ 1291  1478  0   0% S 1120600K 173564K  fg u0_a27   gnet_n_8        com.autonavi.amapauto
+
+ 2319  2331  1   0% S 665672K  34300K  fg u0_a27   Binder_1        com.autonavi.amapauto:locationservice
+
+ 2505  2505  1   0% S    892K    180K  bg system   logcat          logcat
+
+   89    89  1   0% S      0K      0K     root     cfinteractive
+
+ 2509  2509  1   0% S   1968K   1264K  bg system   logcat          logcat

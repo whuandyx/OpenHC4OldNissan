@@ -1,0 +1,67 @@
+ Client
+
+  pid(1096), connId(1), status(0), looping(false)
+
+ AudioOutput
+
+  stream type(2), left - right volume(1.000000, 1.000000)
+
+  msec per frame(0.000000), latency (-1)
+
+  aux effect id(0), send level (0.000000)
+
+
+
+ Client
+
+  pid(682), connId(2), status(0), looping(false)
+
+ AwesomePlayer
+
+  URI(suppressed), flags(0x00000010)
+
+  Track 1
+
+   MIME(audio/vorbis), decoder(OMX.google.vorbis.decoder)
+
+ AudioOutput
+
+  stream type(7), left - right volume(1.000000, 1.000000)
+
+  msec per frame(0.000000), latency (-1)
+
+  aux effect id(0), send level (0.000000)
+
+
+
+ Client
+
+  pid(682), connId(3), status(0), looping(false)
+
+ AwesomePlayer
+
+  URI(suppressed), flags(0x00000010)
+
+  Track 1
+
+   MIME(audio/vorbis), decoder(OMX.google.vorbis.decoder)
+
+ AudioOutput
+
+  stream type(7), left - right volume(1.000000, 1.000000)
+
+  msec per frame(0.000000), latency (-1)
+
+  aux effect id(0), send level (0.000000)
+
+
+
+ No media recorder client
+
+
+
+ Files opened and/or mapped:
+
+  /proc/564/fd/24 -> /system/media/audio/ui/camera_click.ogg
+
+  /proc/564/fd/28 -> /system/media/audio/ui/VideoRecord.ogg

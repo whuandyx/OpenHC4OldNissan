@@ -1,0 +1,275 @@
+Clients:
+
+  pid: 696
+
+  pid: 1231
+
+Notification Clients:
+
+  pid: 138
+
+  pid: 381
+
+  pid: 696
+
+  pid: 1018
+
+  pid: 1096
+
+  pid: 1208
+
+  pid: 1231
+
+  pid: 1291
+
+  pid: 2783
+
+Global session refs:
+
+ session pid count
+
+       8 696   1
+
+      10 1208   1
+
+      11 1231   1
+
+      12 1231   1
+
+      13 1231   1
+
+      14 1231   1
+
+      15 1096   1
+
+Hardware status: 0
+
+Standby Time mSec: 3000
+
+
+
+Output thread 0x75f1e008 internals
+
+Normal frame count: 768
+
+last write occurred (msecs): 261394
+
+total writes: 37089
+
+delayed writes: 0
+
+blocked in write: 0
+
+suspend count: 0
+
+mix buffer : 0x78ef0918
+
+Fast track availMask=0xfe
+
+io handle: 2
+
+TID: 478
+
+standby: 1
+
+Sample rate: 44100
+
+HAL frame count: 192
+
+Channel Count: 2
+
+Channel Mask: 0x00000003
+
+Format: 1
+
+Frame size: 4
+
+
+
+Pending setParameters commands:
+
+ Index Command
+
+
+
+Pending config events:
+
+
+
+AudioMixer tracks: 00000001
+
+FastMixer command=COLD_IDLE writeSequence=297040 framesWritten=28515840
+
+          numTracks=1 writeErrors=0 underruns=23 overruns=21
+
+          sampleRate=44100 frameCount=192 measuredWarmup=4.98 ms, warmupCycles=9
+
+          mixPeriod=4.35 ms
+
+Simple moving statistics over last 142.7 seconds:
+
+  wall clock time in ms per mix cycle:
+
+    mean=4.35 min=2.31 max=6.40 stddev=0.08
+
+  raw CPU load in us per mix cycle:
+
+    mean=115 min=55 max=1042 stddev=26
+
+Distribution of mix cycle times in ms for the tails (> ~3 stddev outliers):
+
+  left tail: mean=2.86 min=2.31 max=3.31 stddev=0.27
+
+  right tail: mean=5.85 min=5.39 max=6.40 stddev=0.27
+
+Fast tracks: kMaxFastTracks=8 activeMask=0x1
+
+Index Active Full Partial Empty  Recent Ready
+
+    0    yes  896       0   123    full   960
+
+    1     no   10       1    13   empty     0
+
+    2     no    0       0     0    full     0
+
+    3     no    0       0     0    full     0
+
+    4     no    0       0     0    full     0
+
+    5     no    0       0     0    full     0
+
+    6     no    0       0     0    full     0
+
+    7     no    0       0     0    full     0
+
+Output thread 0x75f1e008 stream volumes in dB:
+
+    0:0, 1:-6, 2:0, 3:0, 4:0, 5:0, 6:0, 7:-6, 8:-6, 9:0, 10:0
+
+Output thread 0x75f1e008 tracks
+
+   Name Client Type      Fmt Chn mask Session fCount S F SRate  L dB  R dB    Server Main buf  Aux Buf Flags UndFrmCnt
+
+      0   1231    3 00000001 00000001      14   3342 I 0 16000     0     0  00000000 78EF0918 00000000 0x000         0
+
+Output thread 0x75f1e008 active tracks
+
+   Name Client Type      Fmt Chn mask Session fCount S F SRate  L dB  R dB    Server Main buf  Aux Buf Flags UndFrmCnt
+
+Normal mixer raw underrun counters: partial=0 empty=123
+
+
+
+- 0 Effect Chains:
+
+
+
+Output thread 0x75c50008 internals
+
+Normal frame count: 768
+
+last write occurred (msecs): 1272944
+
+total writes: 0
+
+delayed writes: 0
+
+blocked in write: 0
+
+suspend count: 0
+
+mix buffer : 0x78ef97d0
+
+Fast track availMask=0xfc
+
+io handle: 4
+
+TID: 484
+
+standby: 1
+
+Sample rate: 44100
+
+HAL frame count: 192
+
+Channel Count: 2
+
+Channel Mask: 0x00000003
+
+Format: 1
+
+Frame size: 4
+
+
+
+Pending setParameters commands:
+
+ Index Command
+
+
+
+Pending config events:
+
+
+
+AudioMixer tracks: 00000003
+
+FastMixer command=COLD_IDLE writeSequence=0 framesWritten=0
+
+          numTracks=0 writeErrors=0 underruns=0 overruns=0
+
+          sampleRate=0 frameCount=0 measuredWarmup=0 ms, warmupCycles=0
+
+          mixPeriod=NaN ms
+
+Simple moving statistics over last NaN seconds:
+
+  wall clock time in ms per mix cycle:
+
+    mean=NaN min=Inf max=-Inf stddev=NaN
+
+  raw CPU load in us per mix cycle:
+
+    mean=NaN min=Inf max=-Inf stddev=NaN
+
+Fast tracks: kMaxFastTracks=8 activeMask=0
+
+Index Active Full Partial Empty  Recent Ready
+
+    0     no    0       0     0    full     0
+
+    1     no    0       0     0    full     0
+
+    2     no    0       0     0    full     0
+
+    3     no    0       0     0    full     0
+
+    4     no    0       0     0    full     0
+
+    5     no    0       0     0    full     0
+
+    6     no    0       0     0    full     0
+
+    7     no    0       0     0    full     0
+
+Output thread 0x75c50008 stream volumes in dB:
+
+    0:0, 1:-6, 2:0, 3:0, 4:0, 5:0, 6:0, 7:-6, 8:-6, 9:0, 10:0
+
+Output thread 0x75c50008 tracks
+
+   Name Client Type      Fmt Chn mask Session fCount S F SRate  L dB  R dB    Server Main buf  Aux Buf Flags UndFrmCnt
+
+      1   1231   10 00000001 00000001      11   3342 I 0 16000     0     0  00000000 78EF97D0 00000000 0x000         0
+
+   F  1    696    0 00000001 00000001       8    384 I 0 44100   -10   -10  00000000 78EF97D0 00000000 0x000         0
+
+Output thread 0x75c50008 active tracks
+
+   Name Client Type      Fmt Chn mask Session fCount S F SRate  L dB  R dB    Server Main buf  Aux Buf Flags UndFrmCnt
+
+Normal mixer raw underrun counters: partial=0 empty=0
+
+
+
+- 0 Effect Chains:

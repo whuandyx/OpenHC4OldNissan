@@ -1,0 +1,15 @@
+Sat Dec 12 19:47:37 CST 2026
+
+1276.97 729.10
+
+uid=0(root) gid=0(root) context=kernel
+
+4.4.3
+
+19
+
+S00.00
+
+mtp,adb
+
+mtp,adb

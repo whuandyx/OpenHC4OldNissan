@@ -1,0 +1,175 @@
+Activity Resolver Table:
+
+  Non-Data Actions:
+
+      android.hardware.usb.action.USB_DEVICE_ATTACHED:
+
+        2cc94548 io.github.gcbond.openhc/.UsbAttachAlias filter 2cc94608
+
+          Action: "android.hardware.usb.action.USB_DEVICE_ATTACHED"
+
+      android.intent.action.MAIN:
+
+        2cb6f3e0 io.github.gcbond.openhc/.MainActivity filter 2cc94148
+
+          Action: "android.intent.action.MAIN"
+
+          Category: "android.intent.category.LAUNCHER"
+
+
+
+Receiver Resolver Table:
+
+  Non-Data Actions:
+
+      android.bluetooth.device.action.ACL_CONNECTED:
+
+        2cc32df8 io.github.gcbond.openhc/.wireless.BluetoothConnectionReceiver filter 2cab3098
+
+          Action: "android.bluetooth.device.action.ACL_CONNECTED"
+
+          Action: "android.bluetooth.device.action.ACL_DISCONNECTED"
+
+      android.intent.action.BOOT_COMPLETED:
+
+        2cc327f8 io.github.gcbond.openhc/.startup.BootStartReceiver filter 2cc32920
+
+          Action: "android.intent.action.BOOT_COMPLETED"
+
+      android.bluetooth.device.action.ACL_DISCONNECTED:
+
+        2cc32df8 io.github.gcbond.openhc/.wireless.BluetoothConnectionReceiver filter 2cab3098
+
+          Action: "android.bluetooth.device.action.ACL_CONNECTED"
+
+          Action: "android.bluetooth.device.action.ACL_DISCONNECTED"
+
+
+
+Service Resolver Table:
+
+  Non-Data Actions:
+
+      android.net.VpnService:
+
+        2cab3698 io.github.gcbond.openhc/.platform.net.WiredVpnService filter 2cab6598
+
+          Action: "android.net.VpnService"
+
+
+
+Permissions:
+
+  Permission [io.github.gcbond.openhc.<long-token>] (2c6f61b8):
+
+    sourcePackage=io.github.gcbond.openhc
+
+    uid=10043 gids=[] type=0 prot=signature
+
+    packageSetting=PackageSetting{2c70ae98 io.github.gcbond.openhc/10043}
+
+    perm=Permission{2cb8e7d8 io.github.gcbond.openhc.<long-token>}
+
+
+
+Registered ContentProviders:
+
+  io.github.gcbond.openhc/androidx.core.content.FileProvider:
+
+    Provider{2cab3340 io.github.gcbond.openhc/androidx.core.content.FileProvider}
+
+
+
+ContentProvider Authorities:
+
+  [io.github.gcbond.openhc.logfiles]:
+
+    Provider{2cab3340 io.github.gcbond.openhc/androidx.core.content.FileProvider}
+
+      applicationInfo=ApplicationInfo{2cb739b8 io.github.gcbond.openhc}
+
+
+
+Key Set Manager:
+
+  [io.github.gcbond.openhc]
+
+      Signing KeySets: 1, 2
+
+
+
+Packages:
+
+  Package [io.github.gcbond.openhc] (2c70ae98):
+
+    userId=10043 gids=[3003, 3002, 3001, 1028, 1015]
+
+    pkg=Package{2cb73908 io.github.gcbond.openhc}
+
+    codePath=/data/app/io.github.gcbond.openhc-1.apk
+
+    resourcePath=/data/app/io.github.gcbond.openhc-1.apk
+
+    nativeLibraryPath=/data/app-lib/io.github.gcbond.openhc-1
+
+    versionCode=321 targetSdk=36
+
+    versionName=0.3.6-android4-nissan-audio9
+
+    applicationInfo=ApplicationInfo{2cb739b8 io.github.gcbond.openhc}
+
+    flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]
+
+    dataDir=/data/data/io.github.gcbond.openhc
+
+    supportsScreens=[small, medium, large, xlarge, resizeable, anyDensity]
+
+    timeStamp=2026-12-12 19:34:26
+
+    firstInstallTime=2026-12-05 13:32:52
+
+    lastUpdateTime=2026-12-12 19:34:27
+
+    signatures=PackageSignatures{2c659478 [2c70b180]}
+
+    permissionsFixed=true haveGids=true installStatus=1
+
+    pkgFlags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]
+
+    User 0:  installed=true blocked=false stopped=false notLaunched=false enabled=0
+
+      enabledComponents:
+
+      io.github.gcbond.openhc.startup.BootStartReceiver
+
+    grantedPermissions:
+
+      android.permission.READ_EXTERNAL_STORAGE
+
+      io.github.gcbond.openhc.<long-token>
+
+      android.permission.WRITE_EXTERNAL_STORAGE
+
+      android.permission.ACCESS_WIFI_STATE
+
+      android.permission.ACCESS_COARSE_LOCATION
+
+      android.permission.SYSTEM_ALERT_WINDOW
+
+      android.permission.RECEIVE_BOOT_COMPLETED
+
+      android.permission.WRITE_SETTINGS
+
+      android.permission.BLUETOOTH
+
+      android.permission.INTERNET
+
+      android.permission.CHANGE_WIFI_STATE
+
+      android.permission.ACCESS_FINE_LOCATION
+
+      android.permission.BLUETOOTH_ADMIN
+
+      android.permission.CHANGE_NETWORK_STATE
+
+      android.permission.RECORD_AUDIO

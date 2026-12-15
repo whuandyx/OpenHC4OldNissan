@@ -1,0 +1,63 @@
+Applications Memory Usage (kB):
+
+Uptime: 1273108 Realtime: 1273108
+
+
+
+** MEMINFO in pid 2783 [io.github.gcbond.openhc] **
+
+                   Pss  Private  Private  Swapped     Heap     Heap     Heap
+
+                 Total    Dirty    Clean    Dirty     Size    Alloc     Free
+
+                ------   ------   ------   ------   ------   ------   ------
+
+  Native Heap     5092     5092        0        0     7540     6063     1004
+
+  Dalvik Heap     7099     7096        0        0    10016     6441     3575
+
+ Dalvik Other     5654     5644        0        0
+
+        Stack      108      108        0        0
+
+    Other dev        4        0        4        0
+
+     .so mmap     1394      636       60        0
+
+    .jar mmap        0        0        0        0
+
+    .apk mmap      150        0       40        0
+
+    .ttf mmap      506        0      144        0
+
+    .dex mmap     7250      344     6620        0
+
+   Other mmap       18        4        4        0
+
+      Unknown       92       92        0        0
+
+        TOTAL    27367    19016     6872        0    17556    12504     4579
+
+
+
+ Objects
+
+               Views:       98         ViewRootImpl:        1
+
+         AppContexts:        4           Activities:        1
+
+              Assets:        2        AssetManagers:        2
+
+       Local Binders:       12        Proxy Binders:       22
+
+    Death Recipients:        0
+
+     OpenSSL Sockets:        0
+
+
+
+ SQL
+
+         MEMORY_USED:        0
+
+  PAGECACHE_OVERFLOW:        0          MALLOC_SIZE:        0

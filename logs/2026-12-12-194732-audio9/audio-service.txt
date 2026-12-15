@@ -1,0 +1,131 @@
+
+
+Audio Focus stack entries (last is top of stack):
+
+  source:android.os.BinderProxy@2cb066e8 -- pack: com.hsae.d531mc.bluetooth.music -- client: <email>$4@2c704f98 -- gain: GAIN -- loss: none -- uid: 10016 -- stream: 3
+
+
+
+Remote Control stack entries (last is top of stack):
+
+
+
+Remote Control Client stack entries (last is top of stack):
+
+
+
+Current remote control generation ID = 5
+
+
+
+Remote Volume State:
+
+  has remote: false
+
+  is remote active: false
+
+  rccId: -1
+
+  volume handling: PLAYBACK_VOLUME_VARIABLE(1)
+
+  volume: 40
+
+  volume steps: 40
+
+
+
+Remote Control Display list entries:
+
+  IRCD: android.media.IRemoteControlDisplay$Stub$Proxy@2c9fd2d8  -- w:-1  -- h:-1  -- wantsPosSync:false  -- enabled
+
+
+
+Stream volumes (device: index)
+
+- STREAM_VOICE_CALL:
+
+   Mute count: 0
+
+   Current: 40000000: 5,
+
+- STREAM_SYSTEM:
+
+   Mute count: 0
+
+   Current: 8: 2, 4: 2, 40000000: 7,
+
+- STREAM_RING:
+
+   Mute count: 0
+
+   Current: 40000000: 7,
+
+- STREAM_MUSIC:
+
+   Mute count: 0
+
+   Current: 8: 10, 2: 40, 40000000: 40, 4: 10,
+
+- STREAM_ALARM:
+
+   Mute count: 0
+
+   Current: 40000000: 7,
+
+- STREAM_NOTIFICATION:
+
+   Mute count: 0
+
+   Current: 40000000: 7,
+
+- STREAM_BLUETOOTH_SCO:
+
+   Mute count: 0
+
+   Current: 40000000: 15,
+
+- STREAM_SYSTEM_ENFORCED:
+
+   Mute count: 0
+
+   Current: 8: 2, 4: 2, 40000000: 7,
+
+- STREAM_DTMF:
+
+   Mute count: 0
+
+   Current: 8: 4, 40000000: 15, 4: 4,
+
+- STREAM_TTS:
+
+   Mute count: 0
+
+   Current: 8: 4, 40000000: 15, 4: 4,
+
+- STREAM_HSAE:
+
+   Mute count: 0
+
+   Current: 40000000: 12,
+
+
+
+- mute affected streams = 0x2e
+
+
+
+Ringer mode:
+
+- mode: NORMAL
+
+- ringer mode affected streams = 0xae
+
+- ringer mode muted streams = 0x0
+
+
+
+Audio routes:
+
+  mMainType=0x0
+
+[REDACTED: identifier or credential-related line]
