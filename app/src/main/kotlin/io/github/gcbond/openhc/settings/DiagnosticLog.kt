@@ -25,6 +25,20 @@ object DiagnosticLog {
     @Volatile private var projectionActive = false
     @Volatile private var vehicleCaptureEnabled = true
     @Volatile private var manualVehicleUntil = 0L
+    private var shadowUntil = 0L
+    private var observer: io.github.gcbond.openhc.diagnostics.ReverseObserver? = null
+    private val finishShadow = Runnable { updateVehicleCapture() }
+
+    @Synchronized fun toggleShadow(): Boolean {
+        if (!enabled) return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        shadowUntil = if (shadowUntil > now) 0 else now + 180_000
+        vehicleCheckHandler.removeCallbacks(finishShadow)
+        if (shadowUntil > now) vehicleCheckHandler.postDelayed(finishShadow, 180_050)
+        updateVehicleCapture()
+        return shadowUntil > now
+    }
+
     private var vehicleMonitor: VehicleDiagnosticMonitor? = null
     @Volatile private var vehicleSpeedReading: io.github.gcbond.openhc.diagnostics.VehicleSpeedReading? = null
     private val vehicleCheckHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
@@ -54,7 +68,7 @@ object DiagnosticLog {
     }
     fun setEnabled(value: Boolean) {
         enabled = value
-        if (value) ensureRecorder() else manualVehicleUntil = 0
+        if (value) ensureRecorder() else { manualVehicleUntil = 0; shadowUntil = 0 }
         updateVehicleCapture()
     }
     fun isEnabled(): Boolean = enabled
@@ -112,6 +126,12 @@ object DiagnosticLog {
     @Synchronized private fun updateVehicleCapture() {
         val wanted = ((projectionActive && vehicleCaptureEnabled) || android.os.SystemClock.elapsedRealtime() < manualVehicleUntil) && enabled &&
             BuildConfig.ROOT_USB_FALLBACK && Build.VERSION.SDK_INT in 16..20
+        val observe = enabled && BuildConfig.ROOT_USB_FALLBACK && Build.VERSION.SDK_INT == 19 &&
+            (android.os.SystemClock.elapsedRealtime() < shadowUntil || (projectionActive && vehicleCaptureEnabled))
+        if (observe && observer == null) observer = io.github.gcbond.openhc.diagnostics.ReverseObserver {
+            if (enabled) recorder?.record("OpenHC-ReverseShadow", prefix + it)
+        }
+        observer?.enable(observe)
         if (wanted && vehicleMonitor == null) {
             val context = appContext ?: return
             val collector = VehicleSignalCollector(context)

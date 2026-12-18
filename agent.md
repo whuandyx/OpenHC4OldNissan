@@ -294,3 +294,10 @@ audio12 已完成视频生命周期专项加固，详情与复现证据见 `docs
 - 源码构建点afcd9cf；最后应用验证1分30秒，321项应用测试通过，失败/错误/跳过0；lintNissanRelease及assembleNissanRelease通过。本轮未重复运行未变更的core/platform测试，不把历史结果当本轮全量执行。
 - 非调试vehicle3/versionCode325，v1/v2签名和原证书匹配，最低API16。APK：D:/git/openhc/OpenHC-0.3.6-android4-nissan-vehicle3.apk；SHA256：3cbf3a65edf095ced53f0d1b5cdaa80ac6fa330845ed6662800708df2bcfa117。
 - 当前无挂载U盘，未复制U盘；未安装或实车验证显示、权限和速度换算。没有新增Hook/速度限制，保留音视频与有线策略。
+
+## vehicle4 360 触发只读观察
+
+- NTDA3_P350 上独立探针按左、右顺序收到两组开关事件，静止读数均为 0，读取耗时 5980 和 934 微秒。该数据来自早期探针，不能代替新版 APK 验收。
+- 用本次编译的 ReverseObserver 在车机应用 UID 下单独验证。首次注册失败，给本地 Binder 补上接口描述符后，系统 ReverseManager 注册和注销均返回 true。没有安装 Hook 或拦截画面。
+- 应用单元测试 323 项通过，含新触发去重、初始状态未知、20/21 边界和超时放行。未重新执行 core/platform 单测。
+- 待覆盖安装后按 docs/NISSAN_DIAGNOSTICS.md 验证手动监听、真实开关回调、投屏结束注销及 U 盘导出。车速原值未经完整标定，MCU 数据年龄未知，转向与倒挡共用同一触发。

@@ -1372,7 +1372,17 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context,
             context.getString(R.string.settings_group_diagnostic),
             showTitle = !railMode,
-            rows = listOf(enabledRow, vehicleCapture, view, export, saveAs, share,
+            rows = listOf(enabledRow, vehicleCapture,
+                settingsRow(context, "360 触发观察", "手动监听三分钟，记录车速和模拟判断，原车照常显示",
+                    actionButton(context, "开始／停止") {
+                        val log = io.github.gcbond.openhc.settings.DiagnosticLog
+                        val msg = when {
+                            !log.isEnabled() -> "请先开启记录连接日志"
+                            log.toggleShadow() -> "已请求监听三分钟，结果可在诊断日志查看"
+                            else -> "手动监听已停止，投屏采集按原开关执行"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }), view, export, saveAs, share,
                 settingsRow(context, "标记故障现场", "发生爆音、无声或卡顿后点此，后台封存故障前后日志和系统状态",
                     actionButton(context, "标记故障") {
                         if (io.github.gcbond.openhc.settings.DiagnosticLog.isEnabled()) {
