@@ -128,7 +128,9 @@ object DiagnosticLog {
             BuildConfig.ROOT_USB_FALLBACK && Build.VERSION.SDK_INT in 16..20
         val observe = enabled && BuildConfig.ROOT_USB_FALLBACK && Build.VERSION.SDK_INT == 19 &&
             (android.os.SystemClock.elapsedRealtime() < shadowUntil || (projectionActive && vehicleCaptureEnabled))
-        if (observe && observer == null) observer = io.github.gcbond.openhc.diagnostics.ReverseObserver {
+        if (observe && observer == null) observer = io.github.gcbond.openhc.diagnostics.ReverseObserver(
+            threshold = { appContext?.let { AppSettings(it).reverseThreshold } ?: 20 }
+        ) {
             if (enabled) recorder?.record("OpenHC-ReverseShadow", prefix + it)
         }
         observer?.enable(observe)

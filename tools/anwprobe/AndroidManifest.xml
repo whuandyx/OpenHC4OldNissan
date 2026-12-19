@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.gcbond.anwprobe">
+    <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="19"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application android:label="NTDA3 ANW Probe" android:allowBackup="false">
+        <activity android:name=".Scan" android:exported="false" android:screenOrientation="landscape" android:theme="@android:style/Theme.Holo.NoActionBar.Fullscreen"/>
+    </application>
+    <instrumentation android:name=".Probe" android:targetPackage="io.github.gcbond.anwprobe"/>
+</manifest>

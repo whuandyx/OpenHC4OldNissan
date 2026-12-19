@@ -279,6 +279,7 @@ class VideoDecoder @JvmOverloads constructor(
     private val queueOverflowHinted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val backlogPolicy = VideoBacklogPolicy(options.backlogMode, options.maxQueuedFrames)
+    private var firstEnqueueMs = -1L
 
     /** 最近一帧到达的时间（毫秒，任意线程可读），还没收到过为 -1。 */
     @Volatile
@@ -549,13 +550,15 @@ class VideoDecoder @JvmOverloads constructor(
         frame.afterGap = afterGap
         var overflowed = false
         var droppedFromQueue = 0
+        var wakeDecoder = false
         synchronized(queueLock) {
             if (closed) {
                 frame.release()
                 return false
             }
             val oldestAgeMs = queuedFrames.peekFirst()?.let { (now() - it.enqueuedAtMs).coerceAtLeast(0) } ?: -1L
-            if (backlogPolicy.wouldOverflow(queuedFrames.size, queuedBytes, oldestAgeMs, length)) {
+            if (firstEnqueueMs < 0) firstEnqueueMs = enqueuedAtMs
+            if (backlogPolicy.wouldOverflow(queuedFrames.size, queuedBytes, oldestAgeMs, length, enqueuedAtMs - firstEnqueueMs)) {
                 droppedFromQueue = clearQueuedFramesLocked()
                 overflowed = true
                 // 整队作废的缓冲还回池里，别把池子里的复用额度耗光。
@@ -563,6 +566,7 @@ class VideoDecoder @JvmOverloads constructor(
             } else {
                 // 只有真正入队的这一帧才能接住刚发生的断档；被丢掉的当前帧不能消费 pending。
                 frame.afterGap = queuedOverflow.bind(frame.afterGap)
+                wakeDecoder = queuedFrames.isEmpty()
                 queuedFrames.addLast(frame)
                 queuedBytes += length.toLong()
             }
@@ -573,7 +577,7 @@ class VideoDecoder @JvmOverloads constructor(
             reportQueueOverflow(droppedFromQueue + 1)
             return false
         }
-        handler.post(drainQueue)
+        if (wakeDecoder) handler.post(drainQueue)
         return true
     }
 
@@ -684,6 +688,7 @@ class VideoDecoder @JvmOverloads constructor(
     /** 换一路新码流（例如重新协商之后）：释放解码器，忘掉记下的参数集，等下一个关键帧。 */
     fun reset() {
         synchronized(queueLock) {
+            firstEnqueueMs = -1L
             clearQueuedFramesLocked()
             queuedOverflow.clear()
         }

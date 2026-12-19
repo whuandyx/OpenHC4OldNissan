@@ -134,6 +134,7 @@ class UsbSocketRunner(
             var receivedBytes = 0L
             var lastReceivedAt = 0L
             var videoComplete: ((Exception?) -> List<SessionOutput>)? = null
+            val progressPending = AtomicBoolean(false)
             /** 协议栈暂时没有发送缓冲空间时，按 SessionAction.Write 顺序保留的尾部。 */
             val pendingWrites = java.util.ArrayDeque<ByteArray>()
             var pendingWriteBytes = 0
@@ -832,7 +833,15 @@ class UsbSocketRunner(
                     }
                     val complete = work.complete
                     if (!worker.offer(data.size, work.process) { error ->
-                            if (running.get()) submitCritical { complete(error) }
+                            // One pending progress drain per endpoint. Clear before reading so
+                            // a worker racing the drain can schedule another. Never fold errors or FIN.
+                            val merge = error == null && work.cumulativeProgress
+                            if (running.get() && (!merge || !resource.progressPending.getAndSet(true))) {
+                                submitCritical {
+                                    if (merge) resource.progressPending.set(false)
+                                    complete(error)
+                                }
+                            }
                         }) {
                         // 加密字节流不能丢任意块后继续解析；容量超限明确结束，由既有恢复策略处理。
                         val reason = worker.failure?.let { "视频解包线程已失败：${describe(it)}" } ?: "视频解包队列超限"

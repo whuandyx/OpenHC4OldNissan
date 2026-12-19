@@ -139,6 +139,8 @@ class UsbVideoLifecycleTest {
     }
 
     private class Logic(private val work: (ByteArray) -> Unit) : SessionLogic, VideoWorkSession {
+        var burst: CountDownLatch? = null
+        var progressCalls = 0
         val listening = CountDownLatch(1)
         val connected = CountDownLatch(1)
         val closed = CountDownLatch(1)
@@ -163,8 +165,9 @@ class UsbVideoLifecycleTest {
         override fun stop(nowMillis: Long): List<SessionOutput> { isEnded = true; return emptyList() }
         override fun prepareVideoWork(id: Int, data: ByteArray, offset: Int, length: Int) = VideoWork(
             { if (!isEnded) { val bytes = data.copyOfRange(offset, offset + length); work(bytes); order += String(bytes) } },
-            { error -> if (error != null && !isEnded) { order += "parser-error"; isEnded = true; closed.countDown() }; emptyList() },
-        )
+            { error -> if (error != null && !isEnded) { order += "parser-error"; isEnded = true; closed.countDown() } else if (error == null) progressCalls++; emptyList() },
+            cumulativeProgress = burst != null,
+        ).also { burst?.countDown() }
     }
 
     private fun start(
@@ -197,6 +200,31 @@ class UsbVideoLifecycleTest {
             fail("握手失败：${capturedLogs.joinToString("\n")}；runner failure=${runner.failure}")
         }
         return runner
+    }
+
+    @Test fun burstWhileProtocolIsBusyDrainsProgressBeforeFin() {
+        val release = CountDownLatch(1)
+        val processed = CountDownLatch(24)
+        val prepared = CountDownLatch(24)
+        val logic = Logic { check(release.await(5, TimeUnit.SECONDS)); processed.countDown() }
+        logic.burst = prepared
+        val peer = Peer()
+        val runner = start(logic, peer)
+        try {
+            repeat(24) { peer.video("x".toByteArray()) }
+            assertTrue(prepared.await(3, TimeUnit.SECONDS))
+            runner.submit {
+                release.countDown()
+                check(processed.await(3, TimeUnit.SECONDS))
+                emptyList()
+            }
+            peer.eof()
+            assertTrue(logic.closed.await(5, TimeUnit.SECONDS))
+            assertTrue(runner.awaitTermination(2000))
+            assertEquals(List(24) { "x" } + "EOF", logic.order.toList())
+            assertTrue(logic.progressCalls in 1..2)
+            assertNull(runner.failure)
+        } finally { release.countDown(); runner.close() }
     }
 
     @Test fun videoFinWaitsForAllQueuedBytesAndClosesExactlyOnce() {
@@ -291,8 +319,8 @@ class UsbVideoLifecycleTest {
             repeat(12) { peer.video(byteArrayOf((it + 2).toByte())) }
             assertTrue(
                 eventually(2_000) {
-                    logs.any { it == "incident:transport_outbound_overflow" } &&
-                        logs.any { it == "incident:transport_inbound_backpressure" }
+                    logs.contains("incident:transport_outbound_overflow") &&
+                        logs.contains("incident:transport_inbound_backpressure")
                 },
                 "测试没有形成 OUT→入站背压：${logs.joinToString(" | ")}",
             )
@@ -300,7 +328,7 @@ class UsbVideoLifecycleTest {
             runner.submit { emptyList() }
             val submitElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - submitStarted)
             assertTrue(submitElapsedMs < 500, "普通控制任务不能在入站队列满时阻塞 $submitElapsedMs ms")
-            assertTrue(eventually(500) { logs.any { it == "incident:transport_control_overflow" } })
+            assertTrue(eventually(500) { logs.contains("incident:transport_control_overflow") })
 
             releaseVideo.countDown()
             assertTrue(logic.closed.await(2, TimeUnit.SECONDS), "视频错误回调不应等待入站队列腾空")
@@ -443,12 +471,12 @@ class UsbVideoLifecycleTest {
             runner.submit { listOf(SessionAction.Write(2, expected)) }
             assertTrue(
                 eventually(5000) {
-                    peer.tcpPayloadsFromCar.sumOf { it.size } >= expected.size
+                    synchronized(peer.tcpPayloadsFromCar) { peer.tcpPayloadsFromCar.sumOf { it.size } } >= expected.size
                 },
                 "发送缓冲部分接受后，暂存尾部未在 ACK 后继续发送",
             )
             val actual = ByteArrayOutputStream()
-            for (payload in peer.tcpPayloadsFromCar) actual.write(payload, 0, payload.size)
+            for (payload in synchronized(peer.tcpPayloadsFromCar) { peer.tcpPayloadsFromCar.toList() }) actual.write(payload, 0, payload.size)
             assertTrue(actual.toByteArray().copyOfRange(0, expected.size).contentEquals(expected))
         } finally { runner.close() }
     }

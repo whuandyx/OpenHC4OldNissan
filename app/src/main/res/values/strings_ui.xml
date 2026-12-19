@@ -15,7 +15,7 @@
     <string name="home_connect_or_cable">也可以直接插数据线，插上就走有线。</string>
     <string name="home_connect_wired_only_note">设置里开着「只用数据线连接」，不用扫码。</string>
     <string name="home_scan_title_hotspot">扫码连接（热点）</string>
-    <string name="home_scan_text">点「开始连接」，用华为手机扫屏幕上的二维码</string>
+    <string name="home_scan_text">点「开始无线连接」，用华为手机扫描二维码</string>
     <string name="home_way_cable_title">插线连接</string>
     <string name="home_way_cable_text">数据线插到车机的 USB 口就连，优先走有线</string>
     <string name="home_way_cable_text_only">用数据线把华为手机插到车机的 USB 口，插上就会连接</string>

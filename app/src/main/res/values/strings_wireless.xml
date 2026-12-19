@@ -72,4 +72,15 @@
     <string name="wireless_notification_waiting">OpenHC 无线连接</string>
     <string name="wireless_notification_scan_text">请用手机扫描车机屏幕上的二维码</string>
     <string name="wireless_notification_connecting">OpenHC 正在无线连接手机</string>
+    <string name="anw_mode">无线扫码</string>
+    <string name="home_dual_footer">连接方式：USB 数据线或无线扫码</string>
+    <string name="anw_scan_hint">请打开手机蓝牙和 Wi-Fi。认证成功后，车机会临时开启热点。</string>
+    <string name="anw_checking">正在查询原厂蓝牙免提…</string>
+    <string name="anw_unavailable">原厂蓝牙免提状态暂不可用</string>
+    <string name="anw_disconnected">原厂蓝牙免提未连接</string>
+    <string name="anw_connected">原厂免提已连接 · %1$s</string>
+    <string name="anw_known">原厂免提已连接 · %1$s · 曾无线投屏</string>
+    <string name="anw_retry_scan">默认网段连接超时。请重新扫码，认证后将申请 Root，临时切换至 192.168.47.1。</string>
+    <string name="anw_auto_title">原厂蓝牙连接后自动启动 HiCar</string>
+    <string name="anw_auto_hint">仅尝试曾在本应用无线投屏成功的手机。未插手机时优先无线，停止后等下次蓝牙重连。失败可选择手机或扫码连接。</string>
 </resources>

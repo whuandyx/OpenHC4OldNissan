@@ -83,6 +83,10 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_DIAGNOSTIC_LOG, true)
         set(value) = prefs.edit { putBoolean(KEY_DIAGNOSTIC_LOG, value) }
 
+    var reverseThreshold: Int
+        get() = io.github.gcbond.openhc.diagnostics.ReverseShadow.threshold(prefs.getInt("reverse_threshold_kmh", 20))
+        set(value) = prefs.edit { putInt("reverse_threshold_kmh", io.github.gcbond.openhc.diagnostics.ReverseShadow.threshold(value)) }
+
     /** 只控制随投屏的车辆低频采样；关闭仍保留原有音视频诊断。 */
     var vehicleDiagnosticEnabled: Boolean
         get() = prefs.getBoolean(KEY_VEHICLE_DIAGNOSTIC, true)

@@ -2,6 +2,17 @@
 
 本仓库当前面向 `v4` 分支的 2020 款日产天籁车机（HSAE NTDA3、Android 4.4.3、API 19）。应用使用 `nissanRelease` 变体；它是非 debuggable 的日产适配包，仍保留车机所需的 root USB fallback。构建通过不等于真机连接、音视频听感或按键验收通过。
 
+## 环境和身份文件
+
+准备 JDK 17、Android SDK Platform 36 和 NDK 21.4.7075529。要连接手机，请将有效的 `openhc-identity.json` 单独放在仓库外目录，使用环境变量 `OPENHC_IDENTITY_DIR` 或 `local.properties` 的 `openhc.identity.dir` 指向该目录。[结构示例](identity.example.json)只有占位值。未配置时构建仍可能成功，但车机会提示安装包不完整。
+
+```powershell
+$env:OPENHC_IDENTITY_DIR = 'D:/private/openhc-identity'
+./gradlew.bat :app:testNissanReleaseUnitTest :app:assembleNissanRelease
+```
+
+产物位于 `app/build/outputs/apk/nissanRelease/`。当前变体使用本机 debug 密钥签名，应用本身不可调试。覆盖前核对包名、签名和身份文件，不要为解决签名冲突而卸载丢失配对。含私有身份的 APK 不应公开。
+
 ## 快速入口
 
 Windows 本地可按改动范围运行：

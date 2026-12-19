@@ -11,4 +11,6 @@ interface VideoWorkSession {
 class VideoWork(
     val process: () -> Unit,
     val complete: (Exception?) -> List<SessionOutput>,
+    /** Only when complete(null) drains all progress for this endpoint, independent of chunk. */
+    val cumulativeProgress: Boolean = false,
 )

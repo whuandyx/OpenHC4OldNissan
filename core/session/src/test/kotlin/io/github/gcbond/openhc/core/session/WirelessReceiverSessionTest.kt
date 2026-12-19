@@ -107,8 +107,8 @@ class WirelessReceiverSessionTest {
         }
         fun btClosed(channel: WirelessChannel) = record(session.onClosed(btId(channel), now))
         fun btError(channel: WirelessChannel) = record(session.onIoError(btId(channel), "测试错误", now))
-        fun startReconnect(name: String = "Phone", channel: Int? = null) =
-            record(session.startReconnect(WirelessSynthetic.PHONE_BLUETOOTH, name, now, channel))
+        fun startReconnect(name: String = "Phone", channel: Int? = null, singleDial: Boolean = false) =
+            record(session.startReconnect(WirelessSynthetic.PHONE_BLUETOOTH, name, now, channel, singleDial))
         fun startWithDial(name: String = "Phone") = record(session.startWithDial(WirelessSynthetic.PHONE_BLUETOOTH, name, now))
 
         /** 扫码监听接受的那条控制连接（[startWithDial] 时监听和拨号同在一个通道上，[btId] 指向拨号那条）。 */
@@ -658,6 +658,7 @@ class WirelessReceiverSessionTest {
             ),
             d.tick(21_000),
         )
+        assertTrue(assertIs<WirelessEndReason.Failed>(d.ended()).phoneJoinTimeout)
         // 手机按时连上就不再计时（只剩内嵌编排器的握手计时）。
         val ok = Driver()
         ok.toWifiConnected()
@@ -795,6 +796,47 @@ class WirelessReceiverSessionTest {
             d.btData(WirelessChannel.BLUETOOTH_CONTROL, "confirm"),
         )
         assertNull(d.session.nextTickAtMillis?.takeIf { it < d.now + d.config.timeouts.networkStartMillis - 1 })
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
+    }
+
+    @Test
+    fun singleDialIgnoresRememberedChannelAndDoesNotRetry() {
+        val d = Driver()
+        assertEquals(
+            listOf("rfcomm-connect BLUETOOTH_CONTROL $controlUuid 按 SDP"),
+            d.startReconnect(channel = 17, singleDial = true),
+        )
+        val connectsBeforeFailure = d.outputs.filterIsInstance<WirelessAction.ConnectRfcomm>().size
+        val output = d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        assertTrue(output.any { it.contains("单次 ANW 拨号失败") })
+        assertEquals(connectsBeforeFailure, d.outputs.filterIsInstance<WirelessAction.ConnectRfcomm>().size)
+        assertIs<WirelessEndReason.ReconnectFailed>(d.ended())
+    }
+
+    @Test
+    fun singleDialHandshakeTimeoutDoesNotRetrySecureOrByChannel() {
+        val d = Driver()
+        d.startReconnect(channel = 29, singleDial = true)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.layers.bluetooth.nextTickAtMillis = 6_000
+        d.layers.bluetooth.onTickHandler = { now ->
+            if (now >= 6_000) listOf(BluetoothOutput.HandshakeTimedOut("收到 0 字节 / 0 帧")) else emptyList()
+        }
+        val connectsBeforeTimeout = d.outputs.filterIsInstance<WirelessAction.ConnectRfcomm>().size
+        val output = d.tick(6_000)
+        assertTrue(output.any { it.contains("单次 ANW 拨号握手超时") })
+        assertEquals(connectsBeforeTimeout, d.outputs.filterIsInstance<WirelessAction.ConnectRfcomm>().size)
+        assertIs<WirelessEndReason.ReconnectFailed>(d.ended())
+    }
+
+    @Test
+    fun singleDialKeepsAuthenticationSubchannelFlow() {
+        val d = Driver()
+        d.startReconnect(singleDial = true)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btData(WirelessChannel.BLUETOOTH_CONTROL, "hs")
+        val output = d.btData(WirelessChannel.BLUETOOTH_CONTROL, "cmd4-uuid")
+        assertEquals(listOf("rfcomm-connect BLUETOOTH_AUTH $RECONNECT_UUID 通道 9"), output)
         assertTrue(d.outputs.none { it is WirelessEvent.Ended })
     }
 

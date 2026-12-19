@@ -3,7 +3,8 @@ package io.github.gcbond.openhc.platform.media
 /** 稳定 PCM 的短断供保护。只补有限静音，不改变真实采样的播放速率。由播放线程独占。 */
 internal class PcmContinuity(sampleRate: Int, trackFrames: Int) {
     val prefillFrames = minOf(trackFrames / 2, AudioTuning.framesFor(sampleRate, 60)).coerceAtLeast(1)
-    val guardFrames = AudioTuning.framesFor(sampleRate, 40)
+    // Two 10 ms polls of reserve before padding. A late packet can still fill the track.
+    val guardFrames = AudioTuning.framesFor(sampleRate, 20)
     val pauseFrames = AudioTuning.framesFor(sampleRate, 10)
     val maxSilenceFrames = AudioTuning.framesFor(sampleRate, 200)
     val chunkFrames = AudioTuning.framesFor(sampleRate, 10)

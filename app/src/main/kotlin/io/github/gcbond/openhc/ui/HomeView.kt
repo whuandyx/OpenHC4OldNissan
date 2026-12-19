@@ -8,6 +8,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import io.github.gcbond.openhc.OpenHcApp
+import io.github.gcbond.openhc.wireless.AnwPhoneState
 import io.github.gcbond.openhc.BuildConfig
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.R
@@ -18,6 +20,7 @@ import io.github.gcbond.openhc.connection.Step
 import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.WiredNetworkMode
 import io.github.gcbond.openhc.settings.WiredNetworkPreferences
+import io.github.gcbond.openhc.settings.AnwHomeMode
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.wireless.AutoHold
 import io.github.gcbond.openhc.wireless.PhoneLabel
@@ -57,6 +60,7 @@ internal class WirelessActions(
      * 还没连成功过手机时由调用方提示一句，这里不做判断。
      */
     val onQuickConnect: () -> Unit = {},
+    val onChoosePhone: () -> Unit = {},
 )
 
 /** 二维码外面补的白边占边长的比例（约 2 个模块）。 */
@@ -66,7 +70,7 @@ private const val QR_EXTRA_QUIET = 0.04f
  * 首页：顶栏左边「设置」、正中深浅色切换、右边应用标记和名称；下面一张「连接手机」卡片，页脚是当前模式和版本。
  * 缺身份参数时卡片上面一条提示。
  *
- * 首页只展示有线连接操作、当前状态和接线指导；插线由 MainActivity 直接开始有线。
+ * 日产正式版首页提供 USB 和无线扫码入口；插线由 MainActivity 直接开始有线。
  * 手动开始按钮也能先进入等待插线，便于系统 USB 枚举受限的旧车机使用。窄屏整页滚动。
  *
  * android4-support 分支：main 的 Compose 版本照搬成普通 View 树，每次状态变化重画整页。
@@ -95,8 +99,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         val prefs = WirelessPreferences(context)
         val identityLoaded = identity is IdentityLoader.Result.Loaded
         // 设置是在设置页里改的，回到首页时重新读，拿到的都是新值。
-        // 首页集中展示有线连接，避免在旧车机上引导进入无线扫码流程。
-        val wiredOnly = true
+        val wiredOnly = !prefs.anwScan
         val carHotspot = prefs.carHotspot
         val wifiDirect = prefs.usesWifiDirect
         val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density
@@ -360,7 +363,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
      */
     private fun ways(wiredOnly: Boolean, carHotspot: Boolean, wifiDirect: Boolean, actions: WirelessActions): View {
         val wide = resources.displayMetrics.widthPixels / resources.displayMetrics.density - 2 * Dimens.PageSide >= WAY_TILE_MIN
-        val showSwitch = !wiredOnly && !carHotspot
+        val showSwitch = !wiredOnly && !carHotspot && !WirelessPreferences(context).anwScan
         fun scanTile(): View = wayTile(
             Glyphs.Wifi,
             context.getString(if (wifiDirect) R.string.home_scan_title_direct else R.string.home_scan_title_hotspot),
@@ -377,6 +380,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
             context.getString(if (wiredOnly) R.string.home_way_cable_text_only else R.string.home_way_cable_text),
         )
         return when {
+            WirelessPreferences(context).homeMode == AnwHomeMode.SCAN -> scanTile()
             wiredOnly -> cableTile().apply {
                 layoutParams = LinearLayout.LayoutParams(context.dp(WAY_TILE_MAX), ViewGroup.LayoutParams.WRAP_CONTENT)
             }
@@ -480,7 +484,16 @@ internal class HomeView(context: Context) : ScrollView(context) {
         lastPhone: String?,
         quickConnect: Boolean,
     ) {
-        if (wiredOnly) {
+        if (WirelessPreferences(context).anwScan) {
+            val monitor = (context.applicationContext as? OpenHcApp)?.anwMonitor
+            if (wireless.anwChecking) {
+                inner.addView(bodyText("正在自动回连 HiCar · 核验原厂蓝牙手机", Palette.Text2))
+            } else if (monitor != null) {
+                anwStatus = bodyText("", Palette.Text2)
+                inner.addView(anwStatus)
+                updateAnwPhone(monitor.state.value)
+            } else inner.addView(line(context.getString(R.string.anw_scan_hint), Palette.Muted))
+        } else if (wiredOnly) {
             inner.addView(line(context.getString(R.string.home_wired_guide), Palette.Muted))
         } else {
             inner.addView(line(context.getString(R.string.wireless_tagline) + " " + wirelessNetworkText(context, wireless, wifiDirect), Palette.Muted))
@@ -553,8 +566,9 @@ internal class HomeView(context: Context) : ScrollView(context) {
         inner.addView(qrHolder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         centered {
-            inner.addView(bodyText(wirelessHint(context, state), Palette.Text2))
-            inner.addView(line(context.getString(R.string.home_connect_or_cable), Palette.Muted))
+            inner.addView(bodyText(if (state.subnetRetry) context.getString(R.string.anw_retry_scan)
+                else wirelessHint(context, state), Palette.Text2))
+            if (WirelessPreferences(context).homeMode != AnwHomeMode.SCAN) inner.addView(line(context.getString(R.string.home_connect_or_cable), Palette.Muted))
             if (state.addressMismatch) inner.addView(line(context.getString(R.string.wireless_warning_manual_address), Palette.Warn))
             state.notice?.let { inner.addView(line(wirelessNoticeText(context, it), Palette.Warn)) }
             inner.addView(line(wirelessNetworkText(context, state), Palette.Muted))
@@ -647,6 +661,13 @@ internal class HomeView(context: Context) : ScrollView(context) {
         lastPhone: String?,
         quickConnect: Boolean,
     ): List<View> {
+        val mode = WirelessPreferences(context).homeMode
+        if (mode == AnwHomeMode.SCAN) {
+            return listOf(pillButton(
+                context, context.getString(R.string.wireless_action_start),
+                enabled = identityLoaded, onClick = wirelessActions.onStart,
+            ))
+        }
         if (actions.recoveryPending) {
             return listOf(
                 pillButton(context, context.getString(R.string.action_retry_now), onClick = actions.onStart),
@@ -661,6 +682,13 @@ internal class HomeView(context: Context) : ScrollView(context) {
         }
         if (wired.notice is Notice.TrustStoreCorrupt) {
             return listOf(pillButton(context, context.getString(R.string.action_reset_trust), wide = true, onClick = actions.onResetTrustStore))
+        }
+        if (mode == AnwHomeMode.BOTH) {
+            return listOf(
+                pillButton(context, "选择手机", enabled = identityLoaded, onClick = wirelessActions.onChoosePhone),
+                pillButton(context, "扫码连接", primary = false, enabled = identityLoaded, onClick = wirelessActions.onStart),
+                pillButton(context, "有线连接", primary = false, enabled = identityLoaded, onClick = actions.onStart),
+            )
         }
         if (wiredOnly) {
             return listOf(pillButton(
@@ -775,16 +803,51 @@ internal class HomeView(context: Context) : ScrollView(context) {
     }
 
     /** 页脚：左边当前模式，右边版本。 */
+    private var phoneFooter: TextView? = null
+    private var anwStatus: TextView? = null
+
+    fun updateAnwPhone(state: AnwPhoneState) {
+        val label = when (state.phase) {
+            AnwPhoneState.Phase.CHECKING -> context.getString(R.string.anw_checking)
+            AnwPhoneState.Phase.UNAVAILABLE -> context.getString(R.string.anw_unavailable)
+            AnwPhoneState.Phase.DISCONNECTED -> context.getString(R.string.anw_disconnected)
+            AnwPhoneState.Phase.CONNECTED -> context.getString(
+                if (state.known) R.string.anw_known else R.string.anw_connected, state.suffix,
+            )
+        }
+        phoneFooter?.text = label
+        anwStatus?.let { status ->
+            val prefs = WirelessPreferences(context)
+            status.text = when {
+                !prefs.anwAutoConnect -> "自动回连已关闭，可选择手机或扫码连接"
+                state.phase == AnwPhoneState.Phase.CHECKING -> "自动回连 · 正在查询原厂蓝牙"
+                state.phase == AnwPhoneState.Phase.UNAVAILABLE -> "原厂蓝牙暂不可用，请检查车机蓝牙"
+                state.phase == AnwPhoneState.Phase.DISCONNECTED -> "自动回连 · 等待手机连接车机蓝牙"
+                !state.known -> "此手机暂无回连记录，请扫码连接"
+                else -> "已识别手机 ${state.suffix}，可选择手机手动回连"
+            }
+        }
+    }
+
     private fun footer(prefs: WirelessPreferences): View {
         val row = context.row().apply {
             gravity = Gravity.BOTTOM
         }
         row.addView(
             context.textView(
-                context.getString(R.string.home_wired_footer),
+                context.getString(when (prefs.homeMode) {
+                    AnwHomeMode.WIRED -> R.string.home_wired_footer
+                    AnwHomeMode.BOTH -> R.string.home_dual_footer
+                    AnwHomeMode.SCAN -> R.string.anw_mode
+                }),
                 sizeSp = UiType.footer(compactPage),
                 color = Palette.Muted,
-            ),
+            ).also { label ->
+                if (prefs.homeMode == AnwHomeMode.BOTH) {
+                    phoneFooter = label
+                    (context.applicationContext as? OpenHcApp)?.anwMonitor?.state?.value?.let(::updateAnwPhone)
+                }
+            },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         row.addView(
@@ -825,7 +888,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         }
 
     /** 卡片里的一两句正文。 */
-    private fun bodyText(text: String, color: Int): View =
+    private fun bodyText(text: String, color: Int): TextView =
         context.textView(text, sizeSp = UiType.cardText(compactPage), color = color).apply {
             gravity = if (centeredText) Gravity.CENTER else Gravity.START
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -853,6 +916,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
 
 /** 当前模式一句话：「无线 + 有线」或「只用数据线」，后面接自动连接手机的模式。首页页脚和设置页底部共用。 */
 internal fun modeSummary(context: Context, prefs: WirelessPreferences): String {
+    if (prefs.anwScan) return context.getString(R.string.anw_mode)
     if (prefs.wiredOnly) return context.getString(R.string.home_mode_wired_only)
     val parts = mutableListOf(context.getString(R.string.home_mode_both))
     when (prefs.autoConnectMode) {

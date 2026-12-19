@@ -113,6 +113,9 @@ class LocalHotspotOwner private constructor(context: Context) {
     private var lastFailure: String? = null
 
     /** 旧接口（安卓 8.0 以下）开热点时我们自己给的那份配置；新接口一直是 null。 */
+    private val p350 = Build.VERSION.SDK_INT == 19 && Build.DISPLAY == "NTDA3_P350"
+    private val addressWaitMs = if (p350) 12_000L else ADDRESS_WAIT_MS
+    private var previousAp: android.net.wifi.WifiConfiguration? = null
     private var legacyConfig: android.net.wifi.WifiConfiguration? = null
 
     /** 旧接口开好热点后读回来的配置（名字、口令、频段）；新接口一直是 null。 */
@@ -230,7 +233,7 @@ class LocalHotspotOwner private constructor(context: Context) {
                 read.security == HotspotSecurity.WPA3_ONLY -> log("热点只开了 WPA3：手机按 WPA2 口令可能连不上，连不上时先查这个")
             }
             stage = Stage.WAITING_ADDRESS
-            addressDeadline = now() + ADDRESS_WAIT_MS
+            addressDeadline = now() + addressWaitMs
             infoDeadline = now() + INFO_WAIT_MS
             wlanFallbackAt = now() + WLAN_FALLBACK_DELAY_MS
             pollAddress()
@@ -253,7 +256,7 @@ class LocalHotspotOwner private constructor(context: Context) {
                 handler.postDelayed(poll, ADDRESS_POLL_MS)
                 return
             }
-            fail("热点开好了，但 ${ADDRESS_WAIT_MS / 1000} 秒内没在网卡上找到它的地址")
+            fail("热点开好了，但 ${addressWaitMs / 1000} 秒内没在网卡上找到它的地址")
         }
 
         private fun ready(interfaceName: String, ip: String) {
@@ -289,7 +292,7 @@ class LocalHotspotOwner private constructor(context: Context) {
             if (read == null) return fail("读不到热点的配置")
             info = read
             stage = Stage.WAITING_ADDRESS
-            addressDeadline = now() + ADDRESS_WAIT_MS
+            addressDeadline = now() + addressWaitMs
             pollAddress()
         }
 
@@ -420,6 +423,9 @@ class LocalHotspotOwner private constructor(context: Context) {
     private fun requestNow() {
         lastFailure = null
         val manager = wifi ?: return rejected("拿不到系统的 WiFi 服务")
+        if (p350 && (previousAp != null || LegacyHotspot.state(manager) != WIFI_AP_STATE_DISABLED)) {
+            return rejected("车机热点正在使用或恢复中")
+        }
         before = snapshot()
         infoWatcher?.reset()
         infoWatcher?.register()
@@ -495,6 +501,10 @@ class LocalHotspotOwner private constructor(context: Context) {
         } catch (e: RuntimeException) {
             return rejected("拼不出热点配置：${e.javaClass.simpleName}")
         }
+        val previous = if (p350) LegacyHotspot.currentConfiguration(manager) else null
+        if (p350 && (previous == null || previous.preSharedKey == "*")) {
+            return rejected("读不到可恢复的原热点配置")
+        }
         legacyConfig = config
         val accepted = try {
             LegacyHotspot.enable(manager, config, true)
@@ -512,6 +522,7 @@ class LocalHotspotOwner private constructor(context: Context) {
             return rejected("开热点出错：${e.javaClass.simpleName}：${e.message}")
         }
         if (!accepted) return rejected("系统没有收下开热点的请求")
+        previousAp = previous
         note("系统收下了申请，等热点开起来（旧接口没有回调，轮询状态）")
         legacyDeadline = now() + LEGACY_START_WAIT_MS
         legacyPoll()
@@ -555,7 +566,30 @@ class LocalHotspotOwner private constructor(context: Context) {
         return ReservationInfo(ssid, passphrase, current?.BSSID, security, hint)
     }
 
-    /** 关掉旧接口开的热点（[LegacyHotspot.enable] 传 null 表示关）。 */
+    /** 等热点关完再恢复配置。用户或其他程序改过热点时保留新配置。 */
+    private fun restoreP350(
+        ours: android.net.wifi.WifiConfiguration,
+        previous: android.net.wifi.WifiConfiguration,
+        deadline: Long,
+    ) {
+        val manager = wifi ?: return
+        if (previousAp !== previous) return
+        val disabled = LegacyHotspot.state(manager) == WIFI_AP_STATE_DISABLED
+        if (!disabled && now() < deadline) {
+            handler.postDelayed({ restoreP350(ours, previous, deadline) }, LEGACY_POLL_MS)
+            return
+        }
+        previousAp = null
+        val current = LegacyHotspot.currentConfiguration(manager)
+        if (disabled && current != null && current.SSID == ours.SSID && current.preSharedKey == ours.preSharedKey &&
+            current.allowedKeyManagement == ours.allowedKeyManagement
+        ) {
+            if (!LegacyHotspot.restoreConfiguration(manager, previous)) note("原热点配置恢复失败")
+        } else {
+            note("热点仍在使用或配置已变化，跳过恢复")
+        }
+    }
+
     private fun releaseLegacy() {
         val manager = wifi ?: return
         try {
@@ -572,6 +606,7 @@ class LocalHotspotOwner private constructor(context: Context) {
     private fun currentLog(): (String) -> Unit = machine.owner?.let { runs[it]?.log } ?: standbyLog ?: {}
 
     private fun rejected(message: String) {
+        if (p350 && previousAp != null && legacyConfig != null) releaseNow()
         lastFailure = message
         drive { machine.onRequestRejected(now()) }
     }
@@ -613,7 +648,15 @@ class LocalHotspotOwner private constructor(context: Context) {
         // 安卓 8.0 以下没有本地热点，走旧的 setWifiApEnabled（见 LegacyHotspot），关法也不一样。
         if (LegacyHotspot.isLegacy(Build.VERSION.SDK_INT)) {
             handler.removeCallbacks(legacyPollTask)
+            val ours = legacyConfig
             legacyConfig = null
+            if (p350) {
+                val previous = previousAp ?: return
+                if (ours == null) return
+                releaseLegacy()
+                restoreP350(ours, previous, now() + 3_000L)
+                return
+            }
             return releaseLegacy()
         }
         val held = reservation ?: return
@@ -776,6 +819,7 @@ class LocalHotspotOwner private constructor(context: Context) {
         private const val LEGACY_START_WAIT_MS = 10_000L
 
         /** 旧接口的 `getWifiApState()` 取值（WifiManager 里是 @hide 常量，这里写字面值）。 */
+        private const val WIFI_AP_STATE_DISABLED = 11
         private const val WIFI_AP_STATE_ENABLED = 13
         private const val WIFI_AP_STATE_FAILED = 14
 

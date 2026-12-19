@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.ntda3.recovery">
+    <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="19"/>
+    <application android:label="360 恢复测试" android:allowBackup="false" android:theme="@android:style/Theme.Holo.NoActionBar">
+        <activity android:name=".Bench" android:exported="true" android:excludeFromRecents="true"/>
+        <service android:name=".Guard" android:exported="false" android:process=":guard"/>
+    </application>
+</manifest>

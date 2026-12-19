@@ -62,7 +62,7 @@ internal class WirelessStartFlow(
     fun start() {
         val sdk = Build.VERSION.SDK_INT
         // 只用数据线连接开着、或系统太老开不了热点：不用申请任何权限，交给调度直接说明原因。
-        if (wirelessPrefs.wiredOnly || !WirelessNetworkPlan.hotspotSupported(sdk)) {
+        if (wirelessPrefs.anwScan || wirelessPrefs.wiredOnly || !WirelessNetworkPlan.hotspotSupported(sdk)) {
             controller().start()
             return
         }

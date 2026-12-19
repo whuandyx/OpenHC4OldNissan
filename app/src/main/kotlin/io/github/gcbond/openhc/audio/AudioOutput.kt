@@ -43,7 +43,7 @@ import java.util.EnumMap
 internal class AudioOutput(
     context: Context,
     private val attemptId: Int,
-    /** 无线连接：音乐和导航多垫 [WIRELESS_CUSHION_MILLIS]（[AudioTuning.withCushion]），电话、提示与语音、铃声不垫。 */
+    /** 无线连接：音乐和导航多垫 缓冲（[AudioTuning.forWirelessPlayback]），电话、提示与语音、铃声不垫。 */
     private val wireless: Boolean = false,
     /** 我们是不是在替手机拿着媒体焦点，变化时在焦点线程上回调（媒体按钮会话跟着它建和关）。 */
     private val mediaFocusChanged: (Boolean) -> Unit = {},
@@ -245,6 +245,7 @@ internal class AudioOutput(
             }
             val stream = streamFor(packet, stale) ?: return
             val target = stream.player
+            target.recordArrival(now)
             if (packet.codec == AudioCodec.PCM) stream.pcmFrames += packet.length / target.format.frameBytes
             when (packet.codec) {
                 AudioCodec.PCM -> target.queuePcm(
@@ -262,7 +263,7 @@ internal class AudioOutput(
                     "[$attemptId] ${stream.label()}已送进播放器 ${stream.packets} 包（静音 $muted$dup）；${target.latency ?: "延迟还没测到"}；" +
                         "起播压回丢 ${target.startTrimmedMillis}ms，削峰丢 ${target.trimmedMillis}ms（${target.trimmedChunks} 块），" +
                         "突发超限丢 ${target.droppedMillis}ms，放空 ${target.starvations} 次$underruns；${target.clockDiagnostic}；" +
-                        "源序号=${packet.sequence}，RTP时间戳=${packet.timestamp}，包长=${packet.length}B，累计PCM帧=${stream.pcmFrames}",
+                        "源序号=${packet.sequence}，RTP时间戳=${packet.timestamp}，包长=${packet.length}B，累计PCM帧=${stream.pcmFrames}${target.takeTimingReport()}",
                 )
                 DiagLog.i(
                     TAG,
@@ -511,7 +512,7 @@ internal class AudioOutput(
         // 播视频时音乐不垫：垫下去就是一秒的音画不同步。纯听音乐时垫（无线还要再多垫一点）。
         val videoThin = videoActive && usage == AudioUsage.MEDIA
         val cushioned = wireless && !videoThin && (usage == AudioUsage.MEDIA || usage == AudioUsage.NAVIGATION)
-        stream.player = AudioPlayer(format, stream, if (cushioned) tuning.withCushion(WIRELESS_CUSHION_MILLIS) else tuning, usage)
+        stream.player = AudioPlayer(format, stream, if (cushioned) tuning.forWirelessPlayback() else tuning, usage)
         volumes[usage]?.let { stream.player.setVolume(it) }
         streams[key] = stream
         DiagnosticLog.log(
@@ -601,8 +602,6 @@ internal class AudioOutput(
         /** 每一路每这么多包记一行统计（媒体 AAC 约 10 秒）。 */
         const val STATS_EVERY = 500L
 
-        /** 无线时音乐和导航多攒的毫秒数：车机扫描 WiFi 时投屏信道一次停 0.1～0.3 秒，留点余量。 */
-        const val WIRELESS_CUSHION_MILLIS = 300
 
         /** 控制连接上的声音这么久之内收到过，就算还在放。 */
         private const val CONTROL_AUDIO_ACTIVE_MS = 1_500L

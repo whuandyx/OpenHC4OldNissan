@@ -812,6 +812,7 @@ class ReceiverSession internal constructor(
         val hs = hisight ?: return null
         return VideoWork(
             process = { if (!ended) hs.feedVideo(data, offset, length) },
+            cumulativeProgress = true,
             complete = { error -> session { out ->
                 if (video !== ep || ep.state != State.OPEN) return@session
                 if (error != null) call(SessionLayer.HISIGHT) { throw error }

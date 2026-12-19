@@ -1,10 +1,14 @@
 # 日产车机适配与后续优化记录
 
+当前维护 `v4` 的 HSAE NTDA3_P350。实车为 vehicle13，vehicle14 已通过本地测试、日产 Lint 和发布构建，未安装。请先看[连接设计与权限](docs/NISSAN_CONNECTIONS.md)和[启动分析](docs/vehicle14-startup.md)。下文按历史版本保留当时的结论。
+
+## 历史记录
+
 更新日期：2026-12-12。
 
-仓库：<https://github.com/whuandyx/OpenHC4OldNissan>。唯一维护分支为 `v4`，从已验证的 Android 4 适配提交 `bd15074` 建立。后续仅围绕当前 2020 款日产天籁／HSAE NTDA3／Android 4.4.3 车机优化，不再维护独立 Android 6 产品线；无线和其他方向盘按键扩展继续搁置。
+仓库：<https://github.com/whuandyx/OpenHC4OldNissan>。唯一维护分支为 `v4`，从已验证的 Android 4 适配提交 `bd15074` 建立。后续仅围绕当前 2020 款日产天籁／HSAE NTDA3／Android 4.4.3 车机优化，不再维护独立 Android 6 产品线；无线仅在 P350 开放手动扫码，其他方向盘按键扩展继续搁置。
 
-当前源码为 audio12：1009 项测试及日产非调试构建通过；最近实车采集为 audio9，audio12 尚待安装和真实行驶验证。维护约定见 `AGENTS.md`。
+当时源码为 audio12：1009 项测试及日产非调试构建通过；最近实车采集为 audio9，audio12 尚待安装和真实行驶验证。维护约定见 `AGENTS.md`。
 
 分支收敛时 CI 对齐日产发布变体：全部 core 测试、platform release 单元测试、app NissanRelease 单元测试、应用 lintNissanRelease 和 NissanRelease 构建。通用 `check` 的平台 Lint 仍有历史问题（蓝牙权限声明、热点反射异常及 Root USB/ZipFile 的低 API Closeable 转换），未在本次扩大修改；不要把日产 CI 通过说成通用平台 Lint 已清零。新增按键唤醒的 LocalSocket.use 已改为 owner 显式关闭；图标保留现有随 APK 打包的 AndroidX 解析器，受限 API 检查仅在该封装处说明并局部允许。
 
@@ -301,3 +305,52 @@ audio12 已完成视频生命周期专项加固，详情与复现证据见 `docs
 - 用本次编译的 ReverseObserver 在车机应用 UID 下单独验证。首次注册失败，给本地 Binder 补上接口描述符后，系统 ReverseManager 注册和注销均返回 true。没有安装 Hook 或拦截画面。
 - 应用单元测试 323 项通过，含新触发去重、初始状态未知、20/21 边界和超时放行。未重新执行 core/platform 单测。
 - 待覆盖安装后按 docs/NISSAN_DIAGNOSTICS.md 验证手动监听、真实开关回调、投屏结束注销及 U 盘导出。车速原值未经完整标定，MCU 数据年龄未知，转向与倒挡共用同一触发。
+
+## 360 临时测试交接
+
+- 2026-12-19 原厂应用入口已用实机日志复核，两次完整触发，未验证真实拦截。60 秒只读采集已经结束，车机未安装 Hook。
+- 下一步先做独立模拟窗口、60 秒自动恢复和断联故障测试。详见 [入口证据及执行清单](docs/NISSAN_360_HOOK_PLAN.md#2026-12-19-实车入口复核与-60-秒测试待办)。实车继续分项只读采集。vehicle5 阈值设置仅模拟。
+
+## vehicle5 安装与桌面模拟
+
+vehicle5 (327) 已覆盖安装并启动，UID 10043，安装前后 6 个配对和设置文件摘要一致。SuperSU 安装后未检出 OpenHC 单独条目，待实机确认授权。第一阶段电脑模拟运行 4 项测试通过，隐藏窗口持续信号 60.033 秒恢复。详见 docs/NISSAN_360_HOOK_PLAN.md。未修改原厂倒车应用。
+
+## 第二阶段交接
+
+- tools/ntda3_recovery_check.py 已验证独立模拟显示进程的断链、控制进程退出、心跳超时、重建及 60 秒截止。实机参与 ADB 心跳，原厂应用没有任何改动。详情见 docs/NISSAN_360_HOOK_PLAN.md。
+- vehicle5 UID 10043 在 ADB 断链前通过 su 调用 id 返回 uid=0。SuperSU 未检出 OpenHC 单独持久授权，不能据此推断重启后的应用授权。调试通道断开后需要复核连接。
+- 手动重新插线后 NTDA3 已上线，vehicle5 版本 327。再次从 ADB 切到 UID 10043 执行 su -c id 返回 uid=0。未发现 OpenHC 单独的 SuperSU 持久授权条目，未重启或验证应用进程直接申请。原厂 ReverseSignalService 仍在 PID 679 运行。
+- 本机双进程测试包 local.ntda3.recovery 的 Dialog 已在 60012 ms 恢复，守护进程被终止时也恢复。原厂画面从未被隐藏，详见 docs/NISSAN_360_HOOK_PLAN.md。
+- vehicle6 (328) 注册后查询 360 当前状态，中途已开则保留；仅新触发模拟速度判断。应用 327 项、平台 397 项、会话 138 项结果通过。车机 UID 10043 独立监听器注册、查询空闲、注销正常；未安装 vehicle6，未修改原厂显示。
+
+## 2026-12-19 原厂 ANW 无线方案一
+
+用户恢复无线方案一验证并授权停车测试。独立探针和实车证据见 [ANW 探针](tools/anwprobe/README.md)。双监听与热点单测通过，尚未做手机端联调。未变更有线应用和配对。
+- vehicle7 (329) 增加车速源时间和 500 ms 读取预算检查。P350 仅返回缓存值，来源时间未知默认放行。应用、平台和会话测试结果 331/397/138 项通过。车机 UID 10043 独立调用新版测量代码，静止读数 0 耗时 14 ms，source_unknown 放行；模拟事件已等待 600 ms，timeout 放行。未安装整包、未测试实际拦截。
+
+P350 双宽度 SDP 和原厂自动接听已完成手机入站验证，控制通道收到 163 字节，清理成功。不要再次调用 AcceptConnectRequest。未完成握手响应、认证、Wi-Fi 投屏。详见 tools/anwprobe/README.md。
+
+无线独立测试版通过 ANW 加密握手、子通道认证和手机 WPA 验证，等待 TCP 超时。构建方式、限制见 docs/NISSAN_ANW.md。
+
+P350 无线第三轮已实车投屏，临时切换 wlan0 至 192.168.47.1，VideoStarted 1280×720，约 43 秒后客户端离开热点。测试版没有固化网段，详见 docs/NISSAN_ANW.md。
+
+日产 nissanRelease 首页整合有线和 ANW 手动扫码。第四轮默认网段在 WPA 完成后断开，未收到 HiCar TCP 连接。整合包尚未上车，验证顺序见 docs/NISSAN_ANW.md。
+
+P350 主动回连离线准备完成。已核对原厂 24、127、225、228 事务，新增共享地址与 FE35 查询、独立探针及 tools/anwprobe/run.ps1。nissanRelease 构建和针对性测试 80 项通过（应用 44、平台 36）。尚未上车，原厂广播可达性、手机服务发现、主动拨号和资源恢复均待实测。详见 docs/NISSAN_ANW.md。
+
+vehicle8 正式包增加 P350 应用启动 HFP 查询、进程内原厂 CONNECT_STATUS 监听和亮屏复查，首页显示脱敏状态。只读观察，不开启自动拨号。实车未验证，参见 docs/NISSAN_ANW.md 及 tools/anwprobe/hfp-log.ps1。
+
+vehicle9 正式包默认热点等待 TCP 超时后自动重新显示一次二维码，二次认证后通过 Root 临时将 wlan0 改为 192.168.47.1。未改动默认系统配置。离线 140 项测试通过（会话 53、应用 51、平台 36），另有 5 项模拟 shell 条件验证。APK 签名、包名、连接参数已核对。尚未安装实测，需验证 SuperSU、备用网段 DHCP、投屏和退出恢复，详见 docs/NISSAN_ANW.md。
+
+vehicle10 已覆盖安装，164 项针对性测试通过。手动扫码 vehicle9 首轮默认网段实测成功。vehicle10 启动识别已配对手机并主动连通 FE35，Nearby 阶段收到 12 字节非法帧后超时，未实现免码投屏。记录见 docs/NISSAN_ANW.md。
+
+## vehicle12 启动免扫码回连通过
+
+正式包覆盖升级未删除配对。15:57:29.210 查询已连接的历史手机，15:57:31.340 刷新复核 FE35 通道 6，首包 38 字节且 0x7F 位于起始位置。手机协商认证通道 8，15:57:33.540 Authenticated(TRUSTED_RECONNECT)，15:57:35.240 WIFI_HANDSHAKE，15:57:36.860 PROJECTING，15:57:38.000 VideoStarted(1280x720@30)。从识别到首个视频事件约 8.79 秒。实际网关 192.168.43.1，无备用网段切换。投屏时曾出现 SuperSU 提示，随后前台恢复到 OpenHC。未代用户授权。
+本次只验证了应用启动时免提已连接这一顺序。应用常驻后的 HFP_UP 自动投屏、冷车点火、休眠恢复、多次重连和 Root 网段切换仍待实车测试。保留动态服务发现，不固定通道 6 或 8。
+
+无线音频第一阶段已通过平台与应用单测，实车连续播放待验收。见 [测试记录](docs/wireless-audio-stage1.md)。
+
+启动只读查询提前与回连计时仅本地验证，348 项应用单测通过，未安装。基线及实车复测见 [ANW 记录](docs/NISSAN_ANW.md)。
+
+vehicle14 冷启动优化仅限本地。应用 353 项、平台 410 项测试通过，nissanRelease 构建、签名和身份文件已核对。未安装，车机保持 vehicle13。详见 [离线分析](docs/vehicle14-startup.md)。

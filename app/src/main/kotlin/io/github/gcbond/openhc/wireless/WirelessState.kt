@@ -150,6 +150,9 @@ sealed class WirelessSignal {
         /** 这次二维码里用的车机蓝牙地址，以及它是手填的还是系统读到的。 */
         val bluetoothAddress: String? = null,
         val bluetoothSource: BluetoothSource? = null,
+        val subnetRetry: Boolean = false,
+        val anwReconnect: Boolean = false,
+        val anwSelected: Boolean = false,
     ) : WirelessSignal()
 
     /** 开始不了（条件不满足），回到空闲。 */
@@ -172,6 +175,7 @@ sealed class WirelessSignal {
     data class Beacon(val status: BeaconStatus) : WirelessSignal()
 
     /** 自动回连没在等的原因变了（null = 没有要说明的）。 */
+    data class AnwChecking(val active: Boolean) : WirelessSignal()
     data class AutoHoldChanged(val hold: AutoHold?) : WirelessSignal()
 }
 
@@ -181,6 +185,9 @@ data class WirelessUiState(
     val step: WirelessStep? = null,
     /** 二维码内容；只在等扫码时有值。 */
     val qrCode: String? = null,
+    val anwReconnect: Boolean = false,
+    val anwSelected: Boolean = false,
+    val subnetRetry: Boolean = false,
     /** 6 位连接码（和二维码里的是同一个）；认证成功或手机从 WiFi 连上后清掉。 */
     val pinCode: String? = null,
     /**
@@ -213,6 +220,7 @@ data class WirelessUiState(
     val beacon: BeaconStatus? = null,
     /** 自动回连没在等的原因（只在空闲时显示）；null = 没有要说明的。 */
     val autoHold: AutoHold? = null,
+    val anwChecking: Boolean = false,
     /** 这次连接里手机经蓝牙连上过。 */
     val phoneConnected: Boolean = false,
     /** 这次连接手机加入的是车机建的 WiFi 直连组（不是热点）：WiFi 那几步的说法跟着变。只在连接进行中有意义。 */
@@ -246,6 +254,9 @@ object WirelessReducer {
         is WirelessSignal.AttemptStarted -> WirelessUiState(
             phase = WirelessPhase.PREPARING,
             attempt = signal.attempt,
+            subnetRetry = signal.subnetRetry,
+            anwReconnect = signal.anwReconnect,
+            anwSelected = signal.anwSelected,
             active = true,
             addressMismatch = signal.addressMismatch,
             bluetoothAddress = signal.bluetoothAddress,
@@ -285,6 +296,7 @@ object WirelessReducer {
 
         is WirelessSignal.Beacon -> if (state.phase in ATTEMPT_PHASES) state.copy(beacon = signal.status) else state
 
+        is WirelessSignal.AnwChecking -> if (state.phase == WirelessPhase.IDLE) state.copy(anwChecking = signal.active) else state
         is WirelessSignal.AutoHoldChanged -> state.copy(autoHold = signal.hold)
     }
 
@@ -383,4 +395,9 @@ class WirelessEndTracker {
 
     @Synchronized
     fun result(): WirelessEndCause = first ?: WirelessEndCause.UserStop
+}
+
+internal fun WirelessUiState.anwProgressTitle(): String? {
+    if (!anwReconnect || phase !in setOf(WirelessPhase.PREPARING, WirelessPhase.WAITING_FOR_SCAN, WirelessPhase.CONNECTING)) return null
+    return if (anwSelected) "正在回连所选手机" else "正在自动回连 HiCar"
 }

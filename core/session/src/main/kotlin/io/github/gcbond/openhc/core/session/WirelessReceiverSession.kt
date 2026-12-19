@@ -148,6 +148,9 @@ class WirelessReceiverSession internal constructor(
     /** 主动回连：不加密链路上握手没成之后，已经改用加密链路重连过一次了（只试一次）。 */
     private var secureRetried = false
 
+    /** ANW 主动拨号只允许一次 UUID 连接，不切换加密链路，也不遍历历史通道。 */
+    private var singleDial = false
+
     /** 主动回连：已经试过的 RFCOMM 通道号（按顺序，诊断用）。 */
     private val triedChannels = ArrayList<Int>()
 
@@ -226,6 +229,8 @@ class WirelessReceiverSession internal constructor(
     /**
      * 车机主动回连：连手机 [phoneAddress] 的蓝牙控制服务，不开监听、不出二维码。只能调用一次（和 [start] 二选一）。
      * [phoneName] 是请手机开认证子通道时的业务标签（手机的设备名；实车只验证过和手机蓝牙名一致的情况）。
+     * [singleDial] 用于 ANW 主动拨号。它只发一次按 UUID 的控制连接，不使用 [rememberedChannel]，
+     * 也不在连接失败或握手超时后切换加密链路、遍历通道号。
      * 认证要输码（手机不认这台车机了）时不停：发出 [WirelessEvent.PinCodeRequired] 把连接码显示在车机上，
      * 请车主在手机上输入，认证照常往下走。这样在禁止第三方开 RFCOMM 服务端、扫码走不通的车机上也能连。
      */
@@ -234,18 +239,24 @@ class WirelessReceiverSession internal constructor(
         phoneName: String,
         nowMillis: Long,
         rememberedChannel: Int? = null,
+        singleDial: Boolean = false,
     ): List<WirelessOutput> {
         check(!started) { "start 只能调用一次" }
         require(phoneName.isNotBlank()) { "手机名不能为空" }
         val address = BluetoothAddress.format(BluetoothAddress.parse(phoneAddress))
         started = true
+        this.singleDial = singleDial
         reconnect = ReconnectTarget(address, phoneName.toByteArray(Charsets.UTF_8))
-        // 上次试出来的通道号：直接先按它连，省掉从 30 往下试的二十来秒。
-        fillChannelQueue(rememberedChannel)
+        // ANW 的单次拨号由平台按 UUID 发现当前手机服务通道。它不应读取历史通道，
+        // 也不应在失败后遍历 1～30，否则会把一次自动回连变成多次未知拨号。
+        if (!singleDial) fillChannelQueue(rememberedChannel) else {
+            channelQueue.clear()
+            triedChannels.clear()
+        }
         // 有记住的通道号，说明这台车机按 SDP 连是坏的（能记住的前提就是按通道号连成功过），
         // 那就别先白试一次 SDP（实测要 0.9 秒才失败），直接按这个通道号连。
         // 没记住（第一次回连）就照旧先按 SDP 连，失败了再逐个通道试。
-        val first = if (rememberedChannel != null && rememberedChannel in CHANNEL_TRY_TO..CHANNEL_TRY_FROM) {
+        val first = if (!singleDial && rememberedChannel != null && rememberedChannel in CHANNEL_TRY_TO..CHANNEL_TRY_FROM) {
             channelQueue.removeFirstOrNull()?.also { triedChannels.add(it) }
         } else {
             null
@@ -256,7 +267,8 @@ class WirelessReceiverSession internal constructor(
             control = ep
             out.add(
                 WirelessAction.ConnectRfcomm(
-                    ep.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID, first, secure = first != null,
+                    ep.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID,
+                    first, secure = first != null,
                 ),
             )
         }
@@ -475,6 +487,10 @@ class WirelessReceiverSession internal constructor(
             }
             ep === control && reconnect != null && !authSucceeded -> {
                 val what = if (ep.state == State.OPENING) "连不上手机" else "蓝牙控制通道出错"
+                if (singleDial) {
+                    finish(WirelessEndReason.ReconnectFailed("单次 ANW 拨号失败：$what：$message"), nowMillis, out)
+                    return@session
+                }
                 // 连都连不上（车机蓝牙栈按 SDP 查到了服务却不建链，报 read ret: -1）时也逐个通道试：
                 // 这类车机上通道号只能靠试，试对了才连得上。
                 if (ep.state == State.OPENING && retryByChannel("$what：$message", out)) return@session
@@ -532,7 +548,7 @@ class WirelessReceiverSession internal constructor(
         if (due(authDeadline, nowMillis)) finish(WirelessEndReason.Failed(WirelessStep.AUTH, "认证超时"), nowMillis, out)
         if (due(networkDeadline, nowMillis)) finish(WirelessEndReason.Failed(WirelessStep.WIFI_NETWORK, "建网超时"), nowMillis, out)
         if (due(joinDeadline, nowMillis)) {
-            finish(WirelessEndReason.Failed(WirelessStep.PHONE_JOIN, "手机没在时限内连上车机 WiFi 上的端口"), nowMillis, out)
+            finish(WirelessEndReason.Failed(WirelessStep.PHONE_JOIN, "手机没在时限内连上车机 WiFi 上的端口", phoneJoinTimeout = true), nowMillis, out)
         }
         if (!ended) routeWired(nowMillis, out) { it.onTick(nowMillis) }
     }
@@ -603,6 +619,14 @@ class WirelessReceiverSession internal constructor(
             )
             return
         }
+        if (singleDial) {
+            finish(
+                WirelessEndReason.ReconnectFailed("单次 ANW 拨号握手超时（${timeout.progress}）"),
+                nowMillis,
+                out,
+            )
+            return
+        }
         if (!secureRetried) {
             secureRetried = true
             diag(SessionLayer.NEARBY, "改用加密链路再连一次", out)
@@ -630,6 +654,7 @@ class WirelessReceiverSession internal constructor(
      */
     private fun retryByChannel(reason: String?, out: Out): Boolean {
         val target = reconnect ?: return false
+        if (singleDial) return false
         if (channelQueue.isEmpty()) return false
         val ch = channelQueue.removeFirst()
         triedChannels.add(ch)

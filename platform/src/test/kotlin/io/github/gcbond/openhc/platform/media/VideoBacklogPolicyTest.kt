@@ -7,6 +7,14 @@ import kotlin.test.assertTrue
 
 /** 视频送帧队列积压档位的纯逻辑边界。 */
 class VideoBacklogPolicyTest {
+    @Test fun startupBurstIsBoundedByAgeBytesAndFrames() {
+        val p = VideoBacklogPolicy(VideoBacklogMode.CLASSIC, 8)
+        assertFalse(p.wouldOverflow(8, 1024, 100, 100, 2999))
+        assertTrue(p.wouldOverflow(8, 1024, 100, 100, 3000))
+        assertTrue(p.wouldOverflow(8, 1024, 350, 100, 1))
+        assertTrue(p.wouldOverflow(12, 1024, 100, 100, 1))
+        assertTrue(p.wouldOverflow(8, 6L * 1024 * 1024, 100, 100, 1))
+    }
 
     @Test
     fun modeKeysRoundTripAndUnknownFallsBackToClassic() {

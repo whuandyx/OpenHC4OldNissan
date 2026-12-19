@@ -9,6 +9,16 @@ import kotlin.test.assertTrue
 class WirelessNetworkPlanTest {
 
     @Test
+    fun p350AllowsColdHotspotStartupWithoutExtendingAuthentication() {
+        val stock = WirelessNetworkPlan.timeouts()
+        val trial = WirelessNetworkPlan.timeouts(anwScan = true)
+        assertEquals(25_000L, trial.networkStartMillis)
+        assertEquals(stock.authChannelAcceptMillis, trial.authChannelAcceptMillis)
+        assertEquals(stock.authMillis, trial.authMillis)
+        assertEquals(stock.phoneJoinMillis, trial.phoneJoinMillis)
+    }
+
+    @Test
     fun olderSystemsFallBackToTheLegacyHotspot() {
         // 安卓 8.0 起用系统的本地热点（只供本地通信）。
         for (sdk in listOf(26, 28, 29, 30, 31, 33, 36)) {

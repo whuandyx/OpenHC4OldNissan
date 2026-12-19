@@ -40,6 +40,7 @@ object WirelessNetworkPlan {
      */
     fun usesLegacyHotspot(sdkInt: Int): Boolean = sdkInt in LEGACY_HOTSPOT_MIN_SDK until HOTSPOT_MIN_SDK
 
-    /** 各步时限：开热点的时限放宽到 [HOTSPOT_NETWORK_START_MILLIS]，其余用会话的默认值。 */
-    fun timeouts(): WirelessTimeouts = WirelessTimeouts(networkStartMillis = HOTSPOT_NETWORK_START_MILLIS)
+    /** P350 认证后才关 STA，启用 AP 后还需等 wlan0 地址。其他协议阶段不延长。 */
+    fun timeouts(anwScan: Boolean = false): WirelessTimeouts =
+        WirelessTimeouts(networkStartMillis = if (anwScan) 25_000L else HOTSPOT_NETWORK_START_MILLIS)
 }

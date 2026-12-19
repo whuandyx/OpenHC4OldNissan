@@ -267,7 +267,8 @@ class LocalHotspotRulesTest {
     fun interfacesThatAreNeverTheHotspotAreIgnored() {
         val after = mapOf(
             "tun0" to setOf("10.8.0.2"), "rmnet0" to setOf("10.1.1.1"), "p2p-wlan0-0" to setOf("192.168.49.1"),
-            "rndis0" to setOf("192.168.42.129"), "eth0" to setOf("172.16.0.5"), "lo" to setOf("127.0.0.1"),
+            "rndis0" to setOf("192.168.42.129"), "usb1" to setOf("192.168.225.37"),
+            "eth0" to setOf("172.16.0.5"), "lo" to setOf("127.0.0.1"),
         )
         assertNull(LocalHotspotRules.pickInterface(emptyMap(), after))
         assertNull(LocalHotspotRules.rankOf("ccmni1"))

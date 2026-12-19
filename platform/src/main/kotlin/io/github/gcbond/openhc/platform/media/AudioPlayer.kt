@@ -118,6 +118,14 @@ class AudioPlayer(
         fun onAudioPlayerEvent(event: Event)
     }
 
+    private val timing = if (tuning.cushionMillis > 0) AudioTimingWindow() else null
+
+    fun recordArrival(nowMillis: Long) {
+        timing?.arrival(nowMillis)
+    }
+
+    fun takeTimingReport(): String = timing?.report() ?: ""
+
     private val queue = AudioJitterQueue(
         startFrames = tuning.startFrames(format.sampleRate),
         targetFrames = tuning.targetFrames(format.sampleRate),
@@ -339,6 +347,8 @@ class AudioPlayer(
             if (!closed) ensureTrack(format.sampleRate, format.channels)
             while (!closed && !dead) {
                 val chunk = queue.take(POLL_MILLIS)
+                val started = if (timing != null) SystemClock.elapsedRealtime() else 0L
+                if (timing != null && playing) timing.observeQueue(queuedMillis)
                 applyVolume(false)
                 reportDrops()
                 if (chunk == null) {
@@ -355,6 +365,7 @@ class AudioPlayer(
                 }
                 // 这一块处理完再算：它已经在解码器或音轨里，不会漏算。
                 refreshLatency()
+                timing?.processed(SystemClock.elapsedRealtime() - started)
             }
         } catch (e: Exception) {
             fatal("${e.javaClass.simpleName}：${e.message}")

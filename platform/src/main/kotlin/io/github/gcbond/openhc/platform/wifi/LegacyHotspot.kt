@@ -126,7 +126,14 @@ object LegacyHotspot {
         null
     }
 
-    /** 反射拿 `setWifiApEnabled(WifiConfiguration, boolean)`；拿不到返回 null。 */
+    /** Android 4.4 的设置接口可能没有返回值。 */
+    fun restoreConfiguration(manager: WifiManager, config: WifiConfiguration): Boolean = try {
+        val method = WifiManager::class.java.getMethod("setWifiApConfiguration", WifiConfiguration::class.java)
+        method.invoke(manager, config) != false
+    } catch (_: Exception) {
+        false
+    }
+
     private fun setApMethod(): Method? = try {
         WifiManager::class.java.getMethod("setWifiApEnabled", WifiConfiguration::class.java, Boolean::class.javaPrimitiveType)
     } catch (e: NoSuchMethodException) {

@@ -143,7 +143,10 @@ internal class ProjectionSurfacer(private val app: OpenHcApp) {
             wirelessPhase = wireless.phase,
             wirelessStep = wireless.step,
             wirelessAttempt = wireless.attempt,
-        ) { BootStart.isEnabled(app) } ?: return
+        ) {
+            BootStart.isEnabled(app) ||
+                (wireless.anwReconnect && wireless.phase == io.github.gcbond.openhc.wireless.WirelessPhase.PROJECTING)
+        } ?: return
         val overlay = !BootStartPolicy.overlayRequired(Build.VERSION.SDK_INT) || BootStart.canDrawOverlays(app)
         AppLog.i(
             BootStart.TAG,

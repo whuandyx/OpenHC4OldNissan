@@ -96,11 +96,17 @@ class VideoBacklogPolicy(
         queuedBytes: Long,
         oldestAgeMs: Long,
         incomingBytes: Int,
+        streamAgeMs: Long = -1,
     ): Boolean {
         require(queuedFrames >= 0) { "队列帧数不能为负数" }
         require(queuedBytes >= 0) { "队列字节数不能为负数" }
         require(incomingBytes >= 0) { "新帧字节数不能为负数" }
-        if (queuedFrames >= maxFrames) return true
+        // During codec startup only, allow a brief burst for the standard eight-frame queue.
+        if (queuedFrames >= maxFrames) {
+            return !(mode == VideoBacklogMode.CLASSIC && maxFrames == 8 &&
+                streamAgeMs in 0L until 3000L && oldestAgeMs in 0L until 350L &&
+                queuedFrames < SMOOTH_MAX_FRAMES && queuedBytes <= SMOOTH_MAX_BYTES - incomingBytes)
+        }
 
         val maxAge = maxAgeMs
         if (maxAge != null && queuedFrames > 0 && oldestAgeMs >= maxAge) return true

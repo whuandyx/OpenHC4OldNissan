@@ -87,16 +87,15 @@ internal object BootStart {
     }
 
     /** 开机打开界面以后要不要进入等插线，见 [BootStartPolicy.waitForCable]。 */
-    fun waitForCable(context: Context): Boolean = BootStartPolicy.waitForCable(
-        phonePlugged = phonePlugged(context),
-        usbAutoConnect = UsbAutoConnect.isEnabled(context),
-        wirelessWanted = wirelessWanted(context),
-    )
-
-    /** 开机后无线要不要自动连手机（只看设置）。 */
-    fun wirelessWanted(context: Context): Boolean {
-        val wireless = WirelessPreferences(context)
-        return BootStartPolicy.wirelessWanted(wireless.wiredOnly, wireless.connectOnBluetooth)
+    fun waitForCable(context: Context): Boolean {
+        val prefs = WirelessPreferences(context)
+        // 原厂 ANW 独立于 Android 蓝牙开关，不能让空的 USB 等待占用回连。
+        return BootStartPolicy.waitForCable(
+            phonePlugged = phonePlugged(context),
+            usbAutoConnect = UsbAutoConnect.isEnabled(context),
+            wirelessWanted = BootStartPolicy.wirelessWanted(prefs.wiredOnly, prefs.connectOnBluetooth),
+            anwWirelessFirst = prefs.anwAutoConnect,
+        )
     }
 
     /** 车机上插着能走有线的华为 / 荣耀手机（普通状态，或开着 USB 调试、等用户关掉）。 */

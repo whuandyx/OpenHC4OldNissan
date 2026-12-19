@@ -1,6 +1,7 @@
 package io.github.gcbond.openhc.ui
 
 import android.content.Context
+import io.github.gcbond.openhc.wireless.anwProgressTitle
 import io.github.gcbond.openhc.R
 import io.github.gcbond.openhc.connection.EndCause
 import io.github.gcbond.openhc.connection.Notice
@@ -18,7 +19,7 @@ import io.github.gcbond.openhc.wireless.WirelessUiState
 
 // 无线连接状态 → 界面文字。
 
-internal fun wirelessPhaseTitle(context: Context, state: WirelessUiState): String = context.getString(
+internal fun wirelessPhaseTitle(context: Context, state: WirelessUiState): String = state.anwProgressTitle() ?: context.getString(
     when (state.phase) {
         WirelessPhase.IDLE -> R.string.wireless_phase_idle
         // 自动进入的等待：标题说清是在等配对过的手机（二维码也照样显示，新手机能扫）。
@@ -34,6 +35,7 @@ internal fun wirelessHint(context: Context, state: WirelessUiState): String {
     // 车机主动回连、手机要求输码：说清「在手机上输下面这个码」，比「正在配对…」有用。
     if (state.awaitingPinEntry) return context.getString(R.string.wireless_hint_enter_pin_on_phone)
     state.step?.let { return context.getString(stepHint(context, it, state.direct)) }
+    if (state.anwProgressTitle() != null) return "正在连接手机蓝牙，请保持手机 Wi-Fi 和蓝牙开启"
     return when (state.phase) {
         WirelessPhase.IDLE -> context.getString(R.string.wireless_hint_idle)
         WirelessPhase.PREPARING -> context.getString(R.string.wireless_hint_preparing)

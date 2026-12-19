@@ -8,6 +8,14 @@ import kotlin.test.assertTrue
 
 /** 开机自动打开：开机广播的判定、打开界面后的结论、记录的存取。 */
 class BootStartPolicyTest {
+    @Test fun anwPriorityWinsOverEmptyWiredWait() {
+        for (usbAuto in listOf(false, true)) {
+            assertFalse(BootStartPolicy.waitForCable(false, usbAuto, false, anwWirelessFirst = true))
+            assertTrue(BootStartPolicy.waitForCable(true, usbAuto, false, anwWirelessFirst = true))
+            assertTrue(BootStartPolicy.waitForCable(false, usbAuto, false, anwWirelessFirst = false))
+        }
+    }
+
 
     @Test
     fun onlyTheBootCompletedBroadcastCounts() {

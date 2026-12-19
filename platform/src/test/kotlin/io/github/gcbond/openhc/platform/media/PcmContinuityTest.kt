@@ -4,6 +4,11 @@ import org.junit.Test
 import kotlin.test.*
 
 class PcmContinuityTest {
+    @Test fun avoidPaddingWhileMoreThanTwoPollsRemain() {
+        val flow = PcmContinuity(48000, 3840)
+        assertEquals(0, flow.silenceNeeded(961))
+        assertEquals(480, flow.silenceNeeded(960))
+    }
     @Test fun prefillNeverBlocksOnMoreThanHalfATrackAndPreservesEveryFrame() {
         val flow = PcmContinuity(48000, 3840)
         var playing = false

@@ -1,6 +1,9 @@
 package io.github.gcbond.openhc.settings
 
 import android.content.Context
+import io.github.gcbond.openhc.wireless.AnwPhoneChoices
+import android.os.Build
+import io.github.gcbond.openhc.BuildConfig
 import androidx.core.content.edit
 import io.github.gcbond.openhc.platform.wifi.CarHotspotSettings
 import io.github.gcbond.openhc.platform.wifi.WifiBand
@@ -10,14 +13,24 @@ import io.github.gcbond.openhc.platform.wifi.WifiBand
  * 任意线程可读写。
  */
 class WirelessPreferences(context: Context) {
+    // P350 使用 ANW 专用路径，标准 Android 蓝牙自动拨号和 BLE 保持关闭。
+    internal val homeMode = AnwHomeMode.resolve(
+        BuildConfig.BUILD_TYPE, BuildConfig.ANW_TRIAL, Build.VERSION.SDK_INT, Build.DISPLAY, Build.MANUFACTURER,
+    )
+    val anwScan = homeMode != AnwHomeMode.WIRED
+
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    internal var anwAutoConnect: Boolean
+        get() = homeMode == AnwHomeMode.BOTH && prefs.getBoolean("anw_hfp_auto", true)
+        set(value) = prefs.edit { putBoolean("anw_hfp_auto", value) }
 
     /**
      * 只用数据线连接（默认开）：开着时完全不做无线——不发 BLE 广播、不等手机回连、不理会手机蓝牙连上，
      * 「开始无线连接」也开始不了。只影响无线，有线照常。
      */
     var wiredOnly: Boolean
-        get() = prefs.getBoolean(KEY_WIRED_ONLY, true)
+        get() = !anwScan && prefs.getBoolean(KEY_WIRED_ONLY, true)
         set(value) = prefs.edit { putBoolean(KEY_WIRED_ONLY, value) }
 
     /**
@@ -33,6 +46,7 @@ class WirelessPreferences(context: Context) {
      */
     var autoConnectMode: AutoConnectMode
         get() {
+            if (anwScan) return AutoConnectMode.OFF
             if (prefs.contains(KEY_AUTO_CONNECT_MODE)) return AutoConnectMode.fromName(prefs.getString(KEY_AUTO_CONNECT_MODE, null))
             // 老版本只存过一个布尔开关（默认开）：开着的按「车机客户端模式」算，关着的按「关闭」。
             return if (prefs.getBoolean(KEY_CONNECT_ON_BLUETOOTH, true)) AutoConnectMode.CLIENT else AutoConnectMode.OFF
@@ -53,7 +67,7 @@ class WirelessPreferences(context: Context) {
      * 和「自动连接手机」的模式无关——模式是启动 / 回前台时自动连，这个按钮是车主自己点。
      */
     var quickConnect: Boolean
-        get() = prefs.getBoolean(KEY_QUICK_CONNECT, true)
+        get() = !anwScan && prefs.getBoolean(KEY_QUICK_CONNECT, true)
         set(value) = prefs.edit { putBoolean(KEY_QUICK_CONNECT, value) }
 
     /**
@@ -65,7 +79,7 @@ class WirelessPreferences(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_WIFI_DIRECT, value) }
 
     /** 下一次无线连接真的走 WiFi 直连：选了直连（没选车机自带热点），而且系统支持（[wifiDirectSupported]）。 */
-    val usesWifiDirect: Boolean get() = wifiDirect && !carHotspot && wifiDirectSupported
+    val usesWifiDirect: Boolean get() = !anwScan && wifiDirect && !carHotspot && wifiDirectSupported
 
     /**
      * 无线方式选「车机自带热点」（试验，默认关）：车主先在车机设置里打开车机自带的热点，OpenHC 不开本地热点，
@@ -73,7 +87,7 @@ class WirelessPreferences(context: Context) {
      * 和 [wifiDirect] 二选一，设置页保证只开一个。
      */
     var carHotspot: Boolean
-        get() = prefs.getBoolean(KEY_CAR_HOTSPOT, false)
+        get() = !anwScan && prefs.getBoolean(KEY_CAR_HOTSPOT, false)
         set(value) = prefs.edit { putBoolean(KEY_CAR_HOTSPOT, value) }
 
     /** 车机自带热点的名称（车主填的，原样）。 */
@@ -103,6 +117,11 @@ class WirelessPreferences(context: Context) {
     /** 用无线连成功过（投屏开始过）的手机的蓝牙地址（大写），最近连成功的在最后。「自动连接手机」只拨这些手机。 */
     val knownPhoneList: List<String>
         get() = prefs.getString(KEY_KNOWN_PHONES, null)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+
+    fun removeReconnectPhone(address: String) {
+        val remaining = AnwPhoneChoices.without(knownPhoneList, address)
+        prefs.edit { putString(KEY_KNOWN_PHONES, remaining.joinToString(",")) }
+    }
 
     val knownPhones: Set<String> get() = knownPhoneList.toSet()
 

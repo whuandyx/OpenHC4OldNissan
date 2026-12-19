@@ -1,5 +1,8 @@
 package io.github.gcbond.openhc
 
+import io.github.gcbond.openhc.settings.AnwHomeMode
+import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.wireless.AnwPhoneMonitor
 import android.app.Application
 import android.content.Context
 import android.os.Build
@@ -15,14 +18,18 @@ import io.github.gcbond.openhc.wireless.LePairingNames
 import io.github.gcbond.openhc.wireless.WirelessController
 
 class OpenHcApp : Application() {
+    private var attachAt = 0L
+    private var dexReadyAt = 0L
 
     /**
      * 安卓 4.1～4.4 要先装 MultiDex 才能加载第二个 dex（方法数超过 64K）。
      * 5.0 起系统自带多 dex，[MultiDex.install] 内部会自己跳过。
      */
     override fun attachBaseContext(base: Context) {
+        attachAt = android.os.SystemClock.elapsedRealtime()
         super.attachBaseContext(base)
         androidx.multidex.MultiDex.install(this)
+        dexReadyAt = android.os.SystemClock.elapsedRealtime()
     }
 
     /** 有线投屏的总调度，进程内唯一。 */
@@ -56,6 +63,9 @@ class OpenHcApp : Application() {
     /** 开机静默连接：手机连上时把界面带到前台（静默关着时什么都不做）。 */
     private val surfacer by lazy { ProjectionSurfacer(this) }
 
+    internal var anwMonitor: AnwPhoneMonitor? = null
+        private set
+
     override fun onCreate() {
         super.onCreate()
         // 诊断日志要尽早初始化：后面各层的连接日志都往这个文件里写。
@@ -68,14 +78,24 @@ class OpenHcApp : Application() {
         DiagLog.enabled = DiagnosticLog.isEnabled()
         // 闪退堆栈也落进诊断日志：车机上普通应用读不到 logcat，不装这个最该看的现场反而拿不到。
         CrashHandler.install("${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
-        // 进程启动标记：插线后常被别的应用（喵驾）抢前台，本应用退到后台被杀，什么都来不及记。
-        // 记下「上次是否还活着」，下次启动就能直接看出上一次是被强杀的，不用靠「第 1 次连接」反复出现去猜。
-        logProcessStart()
         // 平台层（USB、TUN、解码器、声音）的日志接到同一个文件上，有线连接的现场才拿得到。
         DiagLog.sink = DiagnosticLog::append
         // 「记录连接日志」开关也管平台层：关掉后那边连 logcat 都不打。
         DiagLog.enabled = DiagnosticLog.isEnabled()
         registerActivityLifecycleCallbacks(uiVisibility)
+        val prefs = WirelessPreferences(this)
+        if (prefs.homeMode == AnwHomeMode.BOTH) {
+            anwMonitor = AnwPhoneMonitor(this, prefs) { phone ->
+                val verifiedAt = android.os.SystemClock.elapsedRealtime()
+                if (phone != null && prefs.anwAutoConnect) wireless.onAnwPhone(phone, verifiedAt)
+                else wirelessIfCreated?.onAnwPhone(phone, verifiedAt)
+            }.also { it.start() }
+        }
+        // 查询结果仍由主线程发布，工作线程可与 USB 快照采集并行。
+        val monitorAt = android.os.SystemClock.elapsedRealtime()
+        logProcessStart()
+        DiagLog.i("OpenHC-App", "attach_dex_ms=${dexReadyAt - attachAt} init_to_monitor_ms=${monitorAt - dexReadyAt} " +
+            "snapshot_ms=${android.os.SystemClock.elapsedRealtime() - monitorAt} monitor=${anwMonitor != null}")
         // 有线开始时无线让出等回连，有线结束后无线再回到等待。
         connection.addHostListener {
             wireless.onWiredChanged()
@@ -111,6 +131,7 @@ class OpenHcApp : Application() {
 
     override fun onTerminate() {
         // 真机上从不调用（只有模拟器会），调用到了就说明是正常收尾，清掉标记。
+        anwMonitor?.close()
         AppSettings(this).processRunning = false
         super.onTerminate()
     }

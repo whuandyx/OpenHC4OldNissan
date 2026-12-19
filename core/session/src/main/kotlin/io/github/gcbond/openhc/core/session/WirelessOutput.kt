@@ -217,7 +217,7 @@ sealed class WirelessEndReason {
     }
 
     /** 建立 WiFi 数据通道之前的某一步失败（超时、手机拒绝、对端关闭、平台出错、数据不合法等）。 */
-    class Failed(val step: WirelessStep, val detail: String) : WirelessEndReason() {
+    class Failed(val step: WirelessStep, val detail: String, val phoneJoinTimeout: Boolean = false) : WirelessEndReason() {
         override fun toString() = "${step.label}失败（$detail）"
     }
 

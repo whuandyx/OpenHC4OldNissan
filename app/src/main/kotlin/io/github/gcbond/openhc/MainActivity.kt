@@ -31,6 +31,7 @@ import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.PendingSetting
 import io.github.gcbond.openhc.settings.ReconnectReminder
 import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.wireless.AnwPhoneChoices
 import io.github.gcbond.openhc.settings.WiredNetworkMode
 import io.github.gcbond.openhc.settings.WiredNetworkPreferences
 import io.github.gcbond.openhc.startup.BootStart
@@ -117,14 +118,21 @@ class MainActivity : Activity() {
         job = j
         val s = CoroutineScope(Dispatchers.Main + j)
         scope = s
-        s.launch { controller.state.collect { renderCurrent() } }
-        s.launch { controller.recoveryState.collect { if (screen == Screen.HOME) renderCurrent() } }
-        s.launch { wireless.state.collect { renderCurrent() } }
-        s.launch { controller.decoder.collect { renderCurrent() } }
-        s.launch { wireless.decoder.collect { renderCurrent() } }
-        s.launch { controller.touchResets.collect { renderCurrent() } }
-        s.launch { wireless.touchResets.collect { renderCurrent() } }
+        (application as OpenHcApp).anwMonitor?.let { monitor ->
+            s.launch { monitor.state.collect { homeView?.updateAnwPhone(it) } }
+        }
+        // 先同步订阅，再读取最新快照绘制一次。之后所有变更仍走主线程。
+        val started = android.os.SystemClock.elapsedRealtime()
+        s.observeChanges(controller.state) { renderCurrent() }
+        s.observeChanges(controller.recoveryState) { if (screen == Screen.HOME) renderCurrent() }
+        s.observeChanges(wireless.state) { renderCurrent() }
+        s.observeChanges(controller.decoder) { renderCurrent() }
+        s.observeChanges(wireless.decoder) { renderCurrent() }
+        s.observeChanges(controller.touchResets) { renderCurrent() }
+        s.observeChanges(wireless.touchResets) { renderCurrent() }
+        val subscribed = android.os.SystemClock.elapsedRealtime()
         renderCurrent()
+        DiagLog.i(TAG, "subscribe_ms=${subscribed - started} initial_render_ms=${android.os.SystemClock.elapsedRealtime() - subscribed}")
     }
 
     override fun onDestroy() {
@@ -212,6 +220,7 @@ class MainActivity : Activity() {
                 },
                 // 首页「快速回连」：和设置页「让车机连这台手机」同一个动作，只是不用手选——直接拨上次连成功的那台。
                 onQuickConnect = { quickConnect() },
+                onChoosePhone = { showAnwPhones() },
             ),
             onShowProjection = {
                 if (wired.phase == Phase.PROJECTING) {
@@ -230,6 +239,42 @@ class MainActivity : Activity() {
     private fun applyTheme(dark: Boolean) {
         settings.darkTheme = dark
         renderCurrent()
+    }
+
+    private fun showAnwPhones(editing: Boolean = false) {
+        val prefs = WirelessPreferences(this)
+        val phones = prefs.knownPhoneList.asReversed()
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle(if (editing) "选择要移除的手机" else "选择手机回连")
+            .setNegativeButton(android.R.string.cancel, null)
+        if (phones.isEmpty()) {
+            dialog.setMessage("暂无无线连接记录，请先扫码连接。")
+        } else {
+            val labels = phones.map { address ->
+                val label = PhoneLabel.of(this, address)
+                val suffix = AnwPhoneChoices.suffix(phones, address)
+                if (label.endsWith(suffix)) label else "$label · $suffix"
+            }
+            dialog.setItems(labels.toTypedArray()) { _, index ->
+                val address = phones[index]
+                if (!editing) {
+                    wirelessStart.reconnect(address, "首页选择手机")
+                } else {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("移除 ${labels[index]}？")
+                        .setMessage("仅移除 OpenHC 回连记录，保留原厂蓝牙配对和 HiCar 认证。再次扫码连接成功后会重新加入。")
+                        .setNegativeButton(android.R.string.cancel) { _, _ -> showAnwPhones(true) }
+                        .setPositiveButton("移除") { _, _ ->
+                            prefs.removeReconnectPhone(address)
+                            (application as OpenHcApp).anwMonitor?.foreground()
+                            showAnwPhones()
+                        }.show()
+                }
+            }
+            dialog.setNeutralButton(if (editing) "完成" else "编辑") { _, _ -> showAnwPhones(!editing) }
+        }
+        if (!editing) dialog.setPositiveButton("重新扫码") { _, _ -> wirelessStart.start() }
+        dialog.show()
     }
 
     /**
@@ -446,6 +491,7 @@ class MainActivity : Activity() {
             val bar = navigationBarHeight()
             if (bar > 0) io.github.gcbond.openhc.connection.DisplayArea.measuredNavigationBarHeight = bar
         }
+        (application as OpenHcApp).anwMonitor?.foreground()
         wireless.onAppForeground()
         // 正在等 USB 授权时被别的应用抢走前台，回来要补一次：授权其实给了就直接继续，没给就重新弹框。
         // 必须排在 startIfPlugged 之前——它只在「没在连接」时才动手，等授权时是有连接的。
@@ -453,7 +499,7 @@ class MainActivity : Activity() {
         // 回到前台时手机插着、没在连接、也没在这次插入上点过停止：当作刚插上（插线优先）。
         // 还没同意过 VPN 授权时不自动弹授权框（拒绝后每次回到前台都会弹），等用户点首页的按钮。
         // 不需要 VPN 授权也能连（没有授权就走用户态协议栈），所以插着就自动开始。
-        controller.startIfPlugged { requestStart(StartKind.PLUGGED) }
+        if (!BuildConfig.ANW_TRIAL) controller.startIfPlugged { requestStart(StartKind.PLUGGED) }
     }
 
     override fun onPause() {
@@ -559,7 +605,7 @@ class MainActivity : Activity() {
                 DiagLog.i(TAG, "开机自动打开：开始等插线")
                 requestStart(StartKind.BOOT)
             } else {
-                DiagLog.i(TAG, "开机自动打开：不等插线（插线时由系统拉起本应用再开始有线），无线自动连手机")
+                DiagLog.i(TAG, "开机自动打开：无线优先，不启动有线等待")
             }
         } else if (intent?.action == BootStartPolicy.ACTION_SHOW_PROJECTION) {
             DiagLog.i(TAG, "连接后自动显示：手机连上了，界面带到前台")

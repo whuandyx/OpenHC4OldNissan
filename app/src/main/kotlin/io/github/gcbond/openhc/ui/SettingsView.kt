@@ -972,7 +972,18 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         }
 
         // 自动连接手机：四种模式（默认车机客户端模式，即快速回连）。
-        rows += autoConnectModeRow(wirelessPrefs, rebuild)
+        if (wirelessPrefs.homeMode == io.github.gcbond.openhc.settings.AnwHomeMode.BOTH) {
+            rows += switchRow(
+                context = context,
+                title = context.getString(R.string.anw_auto_title),
+                description = context.getString(R.string.anw_auto_hint),
+                checked = wirelessPrefs.anwAutoConnect,
+            ) { enabled ->
+                wirelessPrefs.anwAutoConnect = enabled
+                if (enabled) (context.applicationContext as? io.github.gcbond.openhc.OpenHcApp)?.anwMonitor?.foreground()
+                rebuild()
+            }
+        } else rows += autoConnectModeRow(wirelessPrefs, rebuild)
 
         // 开机静默连接。
         rows += switchRow(
@@ -1319,6 +1330,30 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context.getString(R.string.settings_log_summary),
             actionButton(context, context.getString(R.string.settings_log_open)) { openDiagnosticLog() },
         )
+        val speedSettings = AppSettings(context)
+        val speedControls = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val speedValue = android.widget.TextView(context).apply {
+            setTextColor(Palette.Text)
+            textSize = 17f
+        }
+        lateinit var minus: android.widget.TextView
+        lateinit var plus: android.widget.TextView
+        fun refreshSpeed() {
+            val value = speedSettings.reverseThreshold
+            speedValue.text = "  $value km/h  "
+            minus.isEnabled = value > 20
+            plus.isEnabled = value < 250
+            for (button in listOf(minus, plus)) button.alpha = if (button.isEnabled) 1f else 0.35f
+        }
+        minus = actionButton(context, "−10") { speedSettings.reverseThreshold -= 10; refreshSpeed() }
+        plus = actionButton(context, "+10") { speedSettings.reverseThreshold += 10; refreshSpeed() }
+        speedControls.addView(minus)
+        speedControls.addView(speedValue)
+        speedControls.addView(plus)
+        refreshSpeed()
         val vehicleCapture = switchRow(
             context = context,
             title = "投屏期间采集车辆信号",
@@ -1368,11 +1403,20 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context.getString(R.string.settings_log_clear_summary),
             actionButton(context, context.getString(R.string.settings_log_clear)) { clearDiagnosticLog() },
         )
+        // 复用原厂启动入口，仅打开界面，不发送 USB 模式切换或测试命令。
+        val usbPage = Intent.makeMainActivity(android.content.ComponentName(
+            "com.hsae.d531mc.dadiagnose", "com.hsae.d531mc.dadiagnose.MainDiagnoseActivity",
+        )).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val usbRow = if (usbPage.resolveActivity(context.packageManager) != null) {
+            settingsRow(context, "车机 USB 测试", "打开原厂诊断页面。切换 USB 模式可能中断连接，请停车后操作。",
+                actionButton(context, "打开页面") { openFirstAvailable(listOf(usbPage)) })
+        } else null
         return settingsGroup(
             context,
             context.getString(R.string.settings_group_diagnostic),
             showTitle = !railMode,
-            rows = listOf(enabledRow, vehicleCapture,
+            rows = listOfNotNull(usbRow, enabledRow, vehicleCapture,
+                settingsRow(context, "360 高速判断", "仅模拟，最低 20 km/h。下次触发时超过阈值记录结果，原车照常显示", speedControls),
                 settingsRow(context, "360 触发观察", "手动监听三分钟，记录车速和模拟判断，原车照常显示",
                     actionButton(context, "开始／停止") {
                         val log = io.github.gcbond.openhc.settings.DiagnosticLog

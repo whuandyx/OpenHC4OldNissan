@@ -4,15 +4,17 @@ package io.github.gcbond.openhc.diagnostics
 internal data class VehicleSpeedReading(val raw: String?, val status: String, val readAtMs: Long) {
     fun display(nowMs: Long): String {
         val age = (nowMs - readAtMs).coerceAtLeast(0)
-        val value = if (status == "ok" && raw != null) raw else "不可用"
-        val state = if (age > 3_000) "数据已过期，请重新开始读取" else when (if (status == "ok" && raw == null) "error" else status) {
+        val stale = nowMs < readAtMs || readAtMs < 0 || age > 3_000
+        val valid = raw?.toIntOrNull() in 0..250
+        val value = if (!stale && status == "ok" && valid) raw else "不可用"
+        val state = if (stale) "数据已过期，请重新开始读取" else when (if (status == "ok" && !valid) "error" else status) {
             "ok" -> "读取成功"
             "permission_denied" -> "读取被拒绝"
             "missing_service" -> "车辆服务不存在"
             "sdk_unavailable" -> "车辆接口不可用"
             else -> "读取失败（$status）"
         }
-        return "车速原始值：$value\n\n$state · 读取距今 ${age / 1_000} 秒\n\n原始值，非已确认 km/h\n车辆源更新时间未知，请与仪表读数对照。"
+        return "车速原始值：$value\n\n$state · 读取距今 ${age / 1_000} 秒\n\n原始值，非已确认 km/h\n车辆源更新时间未知，360 判断默认放行。"
     }
 
     companion object {
