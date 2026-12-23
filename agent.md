@@ -354,3 +354,11 @@ vehicle10 已覆盖安装，164 项针对性测试通过。手动扫码 vehicle9
 启动只读查询提前与回连计时仅本地验证，348 项应用单测通过，未安装。基线及实车复测见 [ANW 记录](docs/NISSAN_ANW.md)。
 
 vehicle14 冷启动优化仅限本地。应用 353 项、平台 410 项测试通过，nissanRelease 构建、签名和身份文件已核对。未安装，车机保持 vehicle13。详见 [离线分析](docs/vehicle14-startup.md)。
+
+## 2026-12-16 · radio1（326）蓝牙与 Wi-Fi 检测
+
+设置的诊断页增加按需读取和临时手机 TCP 互测，保留原来的标准 RFCOMM 监听自检。未启用无线 HiCar，未改 USB / 音视频路径。使用步骤和证据边界见 docs/NISSAN_DIAGNOSTICS.md。
+
+- 全部 core、platform release、app NissanRelease 共 1383 项单测通过（新增 5 项，含本机浏览器重定向回传及监听关闭）。assembleNissanRelease 和 lintNissanRelease 通过，Lint 0 错误、106 警告。未包含私有连接参数。
+- QEMU P290 快照分别安装普通包与独立包名检测版，测试程序点击设置 → 诊断 → 开始检测，读到标准适配器不可用、AnwSdkService SDK 1.33.20180927T.41、蓝牙正在开启、SPP/Socket 未初始化。旧热点接口及直连服务存在，模拟器未发现无线网卡。
+- 仍需在 P350 验证厂商版本、手机回传与诊断包导出。不应从服务绑定结果推断自定义 RFCOMM、热点启动或 Wi-Fi Direct 建组可用。实车签名与身份文件未核实，测试用独立包名避免覆盖。

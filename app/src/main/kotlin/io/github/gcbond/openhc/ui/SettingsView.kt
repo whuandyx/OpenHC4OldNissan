@@ -1415,7 +1415,10 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context,
             context.getString(R.string.settings_group_diagnostic),
             showTitle = !railMode,
-            rows = listOfNotNull(usbRow, enabledRow, vehicleCapture,
+            rows = listOfNotNull(usbRow, enabledRow,
+                settingsRow(context, "蓝牙与 Wi-Fi 检测", "读取厂商蓝牙、热点和直连状态，可用手机浏览器验证当前网络",
+                    actionButton(context, "开始检测") { WirelessCheckDialog.show(context, ::exportDiagnosticLog) }),
+                vehicleCapture,
                 settingsRow(context, "360 高速判断", "仅模拟，最低 20 km/h。下次触发时超过阈值记录结果，原车照常显示", speedControls),
                 settingsRow(context, "360 触发观察", "手动监听三分钟，记录车速和模拟判断，原车照常显示",
                     actionButton(context, "开始／停止") {
