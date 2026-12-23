@@ -4,6 +4,7 @@ import io.github.gcbond.openhc.core.auth.AccessoryAuthenticatorFactory
 import io.github.gcbond.openhc.core.auth.HiCarAuthSession
 import io.github.gcbond.openhc.core.auth.KotlinAccessoryAuthenticator
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioStreamListener
+import io.github.gcbond.openhc.core.dmsdp.audio.MicStreamListener
 import io.github.gcbond.openhc.core.nearby.DataChannelRefusal
 import io.github.gcbond.openhc.core.nearby.NearbyAction
 import io.github.gcbond.openhc.core.nearby.NearbyEvent
@@ -19,8 +20,13 @@ import java.util.UUID
  */
 
 internal interface WirelessLayers {
-    /** 蓝牙控制通道连上时创建：手机连上来的车机是应答方，车机主动回连时 [initiator] 为 true。 */
-    fun bluetoothNearby(initiator: Boolean): BluetoothNearbyLayer
+    /**
+     * 蓝牙控制通道连上时创建：手机连上来的车机是应答方，车机主动回连时 [initiator] 为 true。
+     *
+     * [pinCode] 是屏幕和二维码里的 6 位连接码；握手第一帧的 connectId 必须回这个值，
+     * 手机才认这是它刚扫的那台车机（实测原生车机就是这么发的）。
+     */
+    fun bluetoothNearby(initiator: Boolean, pinCode: String): BluetoothNearbyLayer
 
     /** 手机连上认证子通道时创建；[pinCode] 是二维码和屏幕上的连接码。 */
     fun auth(pinCode: String): AuthLayer
@@ -83,15 +89,17 @@ internal interface BluetoothNearbyLayer {
     fun sendConnectionInfo(info: WifiConnectionInfo): List<BluetoothOutput>
 }
 
-/** 正式实现。[audio] 是 WiFi 阶段音频数据会话的出口，交给内嵌有线编排器的 dmsdp 层。 */
+/** 正式实现。[audio] 是 WiFi 阶段音频数据会话的出口，[mic] 是麦克风数据会话的状态出口，都交给内嵌有线编排器的 dmsdp 层。 */
 internal class ProductionWirelessLayers(
     private val config: WirelessReceiverConfig,
     private val audio: AudioStreamListener = AudioStreamListener.NONE,
+    private val mic: MicStreamListener = MicStreamListener.NONE,
 ) : WirelessLayers {
-    override fun bluetoothNearby(initiator: Boolean): BluetoothNearbyLayer = BluetoothNearbyAdapter(
+    override fun bluetoothNearby(initiator: Boolean, pinCode: String): BluetoothNearbyLayer = BluetoothNearbyAdapter(
         NearbySession(
             config.identity.host, config.identity.nearbyKeys, config.bluetoothAddress, config.random,
             NearbyLink.BLUETOOTH, initiator,
+            connectId = pinCode.takeIf { it.length == 6 && it.all { c -> c in '0'..'9' } },
         ),
     )
 
@@ -105,7 +113,7 @@ internal class ProductionWirelessLayers(
         }
     }
 
-    override fun wifiPhase(config: ReceiverConfig): Layers = WifiPhaseLayers(config, ProductionLayers(config, audio))
+    override fun wifiPhase(config: ReceiverConfig): Layers = WifiPhaseLayers(config, ProductionLayers(config, audio, mic))
 }
 
 /** WiFi 阶段：nearby 换成 WiFi 控制通道（车机先当一次握手发起方、不报 TLV7），其余各层与有线相同。 */

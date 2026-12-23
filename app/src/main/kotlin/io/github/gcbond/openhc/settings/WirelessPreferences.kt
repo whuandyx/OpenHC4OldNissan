@@ -71,6 +71,16 @@ class WirelessPreferences(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_QUICK_CONNECT, value) }
 
     /**
+     * 用外挂 USB 蓝牙适配器（默认关；给内核没有蓝牙子系统的车机用，如安卓 4.4 的 K2201S）。
+     *
+     * 开着、并且车机系统蓝牙不可用时，OpenHC 自己驱动 USB 蓝牙 dongle（用户态 HCI/L2CAP/SDP/RFCOMM），
+     * 完全绕开系统的 BluetoothAdapter。系统的蓝牙能用时仍优先用系统的。
+     */
+    var usbBluetooth: Boolean
+        get() = prefs.getBoolean(KEY_USB_BLUETOOTH, false)
+        set(value) = prefs.edit { putBoolean(KEY_USB_BLUETOOTH, value) }
+
+    /**
      * 无线方式选「WiFi 直连」（默认关，即车机开热点；试验）：手机认证通过后车机建 WiFi 直连组让手机加入、不开本地热点，
      * 优先 5 GHz。下一次无线连接生效（见 [usesWifiDirect]）。
      */
@@ -128,6 +138,20 @@ class WirelessPreferences(context: Context) {
     /** 最近一次用无线连成功的手机（大写的蓝牙地址）：打开本应用时拨它。 */
     val lastPhone: String? get() = knownPhoneList.lastOrNull()
 
+    /** 删掉一台手机的历史记录（配对列表里删记录时用）。 */
+    @Synchronized
+    fun removePhone(address: String) {
+        val key = address.trim().uppercase()
+        val next = knownPhoneList.filterNot { it.equals(key, ignoreCase = true) }
+        prefs.edit { putString(KEY_KNOWN_PHONES, next.joinToString(",")) }
+    }
+
+    /** 清掉所有历史手机记录（切换蓝牙通道时用）。 */
+    @Synchronized
+    fun forgetKnownPhones() {
+        prefs.edit { remove(KEY_KNOWN_PHONES) }
+    }
+
     /** 记下一台连成功的手机，当作最近那台；最多记 [MAX_KNOWN_PHONES] 台，多了丢掉最早的。返回这台手机是不是第一次记下。 */
     @Synchronized
     fun rememberPhone(address: String): Boolean {
@@ -168,6 +192,8 @@ class WirelessPreferences(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_GATT, value) }
 
     companion object {
+        const val KEY_USB_BLUETOOTH = "usb_bluetooth"
+
         const val DEFAULT_REPUBLISH_SECONDS = 120
         const val MAX_REPUBLISH_SECONDS = 3600
 

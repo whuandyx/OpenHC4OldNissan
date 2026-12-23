@@ -9,6 +9,24 @@ import io.github.gcbond.openhc.connection.DisplayPlan
  */
 class AppSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+
+    /** 外置 USB 蓝牙开关：与设置页的「蓝牙适配器」共用 [WirelessPreferences.usbBluetooth]。 */
+    var externalBluetooth: Boolean
+        get() = WirelessPreferences(appContext).usbBluetooth
+        set(value) {
+            WirelessPreferences(appContext).usbBluetooth = value
+        }
+
+    /** 外置 dongle 的蓝牙名称（二维码/广播里用）。 */
+    var usbBluetoothName: String
+        get() = prefs.getString(KEY_USB_BT_NAME, "OpenHC") ?: "OpenHC"
+        set(value) = prefs.edit { putString(KEY_USB_BT_NAME, value) }
+
+    /** 外置 dongle 是否可被发现/可连接。 */
+    var usbBluetoothDiscoverable: Boolean
+        get() = prefs.getBoolean(KEY_USB_BT_DISCOVERABLE, true)
+        set(value) = prefs.edit { putBoolean(KEY_USB_BT_DISCOVERABLE, value) }
 
     /** 声明给手机的帧率；0 表示按屏幕刷新率。 */
     var fps: Int
@@ -40,6 +58,14 @@ class AppSettings(context: Context) {
     fun rememberControlChannel(phoneAddress: String, channel: Int) {
         if (channel !in 1..30) return
         prefs.edit { putInt(channelKey(phoneAddress), channel) }
+    }
+
+    /**
+     * 忘掉这台手机记住的控制通道号。按号连不上、或者连上了没走通握手就被手机关掉（撞上 PBAP/MAP 这类
+     * 系统服务通道）时调用，免得下次回连又先在那个错号上白撞一次、多弹一次授权框。
+     */
+    fun forgetControlChannel(phoneAddress: String) {
+        prefs.edit { remove(channelKey(phoneAddress)) }
     }
 
     /** 用户手填的车机蓝牙地址（原样保存，用的时候再校验）；没填为 null。 */
@@ -160,5 +186,7 @@ class AppSettings(context: Context) {
         const val KEY_DARK_THEME = "dark_theme"
         const val KEY_DIAGNOSTIC_LOG = "diagnostic_log_enabled"
         const val KEY_VEHICLE_DIAGNOSTIC = "vehicle_diagnostic_enabled"
+        const val KEY_USB_BT_NAME = "usb_bluetooth_name"
+        const val KEY_USB_BT_DISCOVERABLE = "usb_bluetooth_discoverable"
     }
 }

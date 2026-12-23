@@ -84,6 +84,19 @@ sealed class WirelessNotice {
         override fun toString() = "BluetoothAddressMissing"
     }
 
+    /** 外置蓝牙开着，但 USB dongle 还没就绪：暂态，地址会自动来自 dongle，不用车主填。 */
+    object ExternalBluetoothStarting : WirelessNotice() {
+        override fun toString() = "ExternalBluetoothStarting"
+    }
+
+    /**
+     * 外置蓝牙的 dongle 起不来（比如 USB 接口被系统蓝牙服务占着）。
+     * 带上一句人话的原因，界面上能直接告诉车主怎么办，不用对着「没反应」猜。
+     */
+    data class ExternalBluetoothFailed(val reason: String) : WirelessNotice() {
+        override fun toString() = "ExternalBluetoothFailed($reason)"
+    }
+
     object BluetoothUnsupported : WirelessNotice() {
         override fun toString() = "BluetoothUnsupported"
     }
@@ -177,6 +190,9 @@ sealed class WirelessSignal {
     /** 自动回连没在等的原因变了（null = 没有要说明的）。 */
     data class AnwChecking(val active: Boolean) : WirelessSignal()
     data class AutoHoldChanged(val hold: AutoHold?) : WirelessSignal()
+
+    /** 空闲提示过期了（外置蓝牙后来就绪等）：清掉，界面回到正常空闲。 */
+    object NoticeCleared : WirelessSignal()
 }
 
 /** 无线连接页看的状态。 */
@@ -298,6 +314,8 @@ object WirelessReducer {
 
         is WirelessSignal.AnwChecking -> if (state.phase == WirelessPhase.IDLE) state.copy(anwChecking = signal.active) else state
         is WirelessSignal.AutoHoldChanged -> state.copy(autoHold = signal.hold)
+
+        WirelessSignal.NoticeCleared -> state.copy(notice = null)
     }
 
     /** 正在连接、没在收尾：只有这时会话事件才改阶段（收尾时和空闲时迟到的事件不理）。 */
@@ -321,6 +339,8 @@ object WirelessReducer {
             // 热点在握手、认证途中或协商之前开好，不打断当前这一步。
             is WirelessEvent.WifiNetworkReady -> state
             is WirelessEvent.ConnectionInfoSent -> connecting(state, WirelessStep.WAITING_PHONE_JOIN)
+            // 记住的通道号失效只是让调用方清掉设置，界面不用变（扫描照常继续）。
+            is WirelessEvent.RememberedChannelStale -> state
             is WirelessEvent.Ended -> stopping(state)
         }
     }

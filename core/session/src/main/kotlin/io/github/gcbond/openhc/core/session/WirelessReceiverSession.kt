@@ -6,6 +6,7 @@ import io.github.gcbond.openhc.core.auth.PinCodes
 import io.github.gcbond.openhc.core.common.MalformedMessageException
 import io.github.gcbond.openhc.core.common.identity.BluetoothAddress
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioStreamListener
+import io.github.gcbond.openhc.core.dmsdp.audio.MicStreamListener
 import io.github.gcbond.openhc.core.dmsdp.audio.CarAudioFocus
 import io.github.gcbond.openhc.core.hisight.AccessUnitSink
 import io.github.gcbond.openhc.core.hisight.HiSightInput
@@ -54,12 +55,15 @@ class WirelessReceiverSession internal constructor(
     /**
      * @param audio WiFi 阶段音频数据会话的出口（[WirelessReceiverConfig.audio] 打开时才用得到），规则同
      *   [ReceiverSession] 的同名参数。
+     * @param mic WiFi 阶段麦克风数据会话的状态出口（[WirelessReceiverConfig.mic] 打开时才用得到），规则同
+     *   [ReceiverSession] 的同名参数。
      */
     constructor(
         config: WirelessReceiverConfig,
         videoSink: AccessUnitSink,
         audio: AudioStreamListener = AudioStreamListener.NONE,
-    ) : this(config, videoSink, ProductionWirelessLayers(config, audio))
+        mic: MicStreamListener = MicStreamListener.NONE,
+    ) : this(config, videoSink, ProductionWirelessLayers(config, audio, mic))
 
     private enum class State { OPENING, OPEN, CLOSED }
 
@@ -158,6 +162,18 @@ class WirelessReceiverSession internal constructor(
     private var controlChannel: Int? = null
 
     /**
+     * 这次回连一开始用的、调用方记住的通道号（没记过为 null）。
+     *
+     * 它和 [controlChannel] 不同：扫到第几个通道时 [controlChannel] 都会跟着变，而这个只在开局记一次。
+     * 只有当「记住的号」被证明不对时才发 [WirelessEvent.RememberedChannelStale] 让调用方清掉；逐通道扫描时
+     * 现试出来的号本来就没记住，不能误报。
+     */
+    private var rememberedChannel: Int? = null
+
+    /** 记住的通道号已经报过失效（只报一次，别在后续每个通道失败时重复发）。 */
+    private var rememberedChannelReportedStale = false
+
+    /**
      * 按通道号直连并且握手成功时回调，参数是手机地址和这个通道号。
      * 调用方可以把它记下来，下次回连直接连这个通道，省掉逐个试的时间。
      */
@@ -240,12 +256,16 @@ class WirelessReceiverSession internal constructor(
         nowMillis: Long,
         rememberedChannel: Int? = null,
         singleDial: Boolean = false,
+        /** 第一次就按加密链路连（外挂 USB 蓝牙实测手机只认加密控制通道；系统蓝牙路径保持原行为）。 */
+        preferSecure: Boolean = false,
     ): List<WirelessOutput> {
         check(!started) { "start 只能调用一次" }
         require(phoneName.isNotBlank()) { "手机名不能为空" }
         val address = BluetoothAddress.format(BluetoothAddress.parse(phoneAddress))
         started = true
         this.singleDial = singleDial
+        // 第一次就是加密链路时，标记成「已经用加密链路连过」，握手失败后不再重复加密重连。
+        secureRetried = preferSecure
         reconnect = ReconnectTarget(address, phoneName.toByteArray(Charsets.UTF_8))
         // ANW 的单次拨号由平台按 UUID 发现当前手机服务通道。它不应读取历史通道，
         // 也不应在失败后遍历 1～30，否则会把一次自动回连变成多次未知拨号。
@@ -263,12 +283,14 @@ class WirelessReceiverSession internal constructor(
         }
         return session(nowMillis) { out ->
             controlChannel = first
+            // 记下开局用的那个号：后面它被证明不对时要发 RememberedChannelStale 让调用方清掉。
+            this.rememberedChannel = first
             val ep = newEndpoint(WirelessChannel.BLUETOOTH_CONTROL, listener = false)
             control = ep
             out.add(
                 WirelessAction.ConnectRfcomm(
-                    ep.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID,
-                    first, secure = first != null,
+                    ep.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID, first,
+                    secure = preferSecure || first != null,
                 ),
             )
         }
@@ -355,7 +377,7 @@ class WirelessReceiverSession internal constructor(
                 // 控制通道的监听先不关：它一关，它占的 RFCOMM 通道号就空出来，接着开的认证子通道监听会分到同一个号。
                 // 手机和车机之间控制通道正占着这个号的连接，同一对设备同一个通道号不能再开第二条，手机连认证子通道必失败。
                 // 等认证子通道连上再一起关（监听本身只接受一条连接，开着也不会接第二部手机）。
-                val layer = layers.bluetoothNearby(initiator = false)
+                val layer = layers.bluetoothNearby(initiator = false, pinCode = pinCode)
                 nearby = layer
                 handleBluetooth(call(WirelessStep.BLUETOOTH) { layer.start(nowMillis) }, nowMillis, out)
             }
@@ -388,7 +410,7 @@ class WirelessReceiverSession internal constructor(
             control -> {
                 diag(SessionLayer.NEARBY, "车机连上手机的蓝牙控制通道（${if (secureRetried) "加密" else "不加密"}链路），开始握手", out)
                 out.add(WirelessEvent.PhoneBluetoothConnected(target.address))
-                val layer = layers.bluetoothNearby(initiator = true)
+                val layer = layers.bluetoothNearby(initiator = true, pinCode = pinCode)
                 nearby = layer
                 handleBluetooth(call(WirelessStep.BLUETOOTH) { layer.start(nowMillis) }, nowMillis, out)
             }
@@ -441,6 +463,9 @@ class WirelessReceiverSession internal constructor(
                 close(ep, out)
                 when {
                     phoneOnWifi -> diag(SessionLayer.SESSION, "蓝牙控制通道被手机关闭（WiFi 已接上，会话继续）", out)
+                    // 扫描通道号时撞上手机系统服务（PBAP/MAP/HFP），用户在手机上点「不允许」后手机会直接关连接：
+                    // 这不是「手机不同意连 OpenHC」，只是这条通道不对，接着试下一个通道。
+                    continueScanningAfterRejected("手机关了通道 $controlChannel（多半是系统服务通道）", out) -> Unit
                     reconnect != null && !authSucceeded -> finish(
                         WirelessEndReason.ReconnectFailed(if (awaitingPhone) "手机没同意（关了连接）" else "手机关了蓝牙控制通道"),
                         nowMillis, out,
@@ -494,6 +519,9 @@ class WirelessReceiverSession internal constructor(
                 // 连都连不上（车机蓝牙栈按 SDP 查到了服务却不建链，报 read ret: -1）时也逐个通道试：
                 // 这类车机上通道号只能靠试，试对了才连得上。
                 if (ep.state == State.OPENING && retryByChannel("$what：$message", out)) return@session
+                // 连上了却出错，多半是撞上了手机系统服务通道（PBAP/MAP/HFP）：同样接着试下一个通道。
+                close(ep, out)
+                if (continueScanningAfterRejected("$what：$message", out)) return@session
                 finish(WirelessEndReason.ReconnectFailed("$what：$message"), nowMillis, out)
             }
             ep === network -> {
@@ -561,6 +589,13 @@ class WirelessReceiverSession internal constructor(
         if (ended) return emptyList()
         val w = wired ?: return emptyList()
         return w.sendInput(input).map { WirelessOutput.Common(it) }
+    }
+
+    /** 把车机麦克风采到的声音送给手机，规则同 [ReceiverSession.sendMicAudio]；WiFi 阶段之前返回空列表。 */
+    fun sendMicAudio(data: ByteArray, offset: Int, length: Int, nowMillis: Long): List<WirelessOutput> {
+        if (ended) return emptyList()
+        val w = wired ?: return emptyList()
+        return w.sendMicAudio(data, offset, length, nowMillis).map { WirelessOutput.Common(it) }
     }
 
     /** 把车机的音频焦点变化告诉手机，规则同 [ReceiverSession.sendAudioFocus]；WiFi 阶段之前返回空列表。 */
@@ -663,8 +698,35 @@ class WirelessReceiverSession internal constructor(
             (reason?.let { "$it；" } ?: "") + "改按通道号 $ch 直连（已试过 ${triedChannels.joinToString("、")}）",
             out,
         )
+        // 当前这条正是调用方记住的那个号却没走通：这个号已经不对了（手机端 App 重启过、通道号被别的服务占了，
+        // 或者干脆撞上了 PBAP/MAP 这类系统服务通道）。通知调用方忘掉它，否则下次回连还会先在这个号上白撞一次，
+        // 撞上系统服务通道时手机上还得再弹一次授权框。逐通道扫描现试出来的号不在这里报。
+        val stale = controlChannel
+        if (stale != null && stale == rememberedChannel && !rememberedChannelReportedStale) {
+            rememberedChannelReportedStale = true
+            out.add(WirelessEvent.RememberedChannelStale(target.address, stale))
+        }
         redial(target, ch, secure = true, out)
         return true
+    }
+
+    /**
+     * 正在按通道号扫描时，这条通道被手机拒了或关了：不结束会话，接着试下一个通道。
+     *
+     * 为什么要有它：RFCOMM 通道号 1～30 全手机共享，手机的 PBAP（读通讯录）、MAP（读短信）、HFP（通话）
+     * 各占一个。车机扫描时必然会先撞上这些通道，手机会弹「是否允许访问短信和通话记录」。
+     * 用户点「不允许」时手机**直接关掉连接**——以前这里当成「手机不同意」就结束整轮扫描，
+     * 于是点过一次不允许之后快速回连就再也连不上了（P9 实测）。点「允许」也一样：连上的是 PBAP，
+     * OpenHC 的握手永远不成，只能靠超时换下一个通道。
+     *
+     * 所以判据只认「这条通道上 OpenHC 的握手有没有走通」：没走通就是「这条通道不是 OpenHC 的」，
+     * 关掉接着试下一个；真的所有通道都试完了，才由调用方收尾。
+     * 握手走通了（[authRequestedAt] 非 0，车机已经在请手机开认证子通道）之后再被关，才是真的
+     * 「手机不同意」，照旧结束。
+     */
+    private fun continueScanningAfterRejected(reason: String, out: Out): Boolean {
+        if (reconnect == null || authSucceeded || awaitingPhone || authRequestedAt != 0L) return false
+        return retryByChannel(reason, out)
     }
 
     /** 关掉当前的控制通道，用新的链路/通道号重连。 */
@@ -759,7 +821,7 @@ class WirelessReceiverSession internal constructor(
         control = ep
         diag(SessionLayer.SESSION, "车机拨通了手机，不再等扫码，按车机主动回连继续", out)
         out.add(WirelessEvent.PhoneBluetoothConnected(target.address))
-        val layer = layers.bluetoothNearby(initiator = true)
+        val layer = layers.bluetoothNearby(initiator = true, pinCode = pinCode)
         nearby = layer
         handleBluetooth(call(WirelessStep.BLUETOOTH) { layer.start(nowMillis) }, nowMillis, out)
     }

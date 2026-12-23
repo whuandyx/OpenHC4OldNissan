@@ -82,6 +82,7 @@ class WirelessReceiverSessionTest {
                 is SessionAction.OpenUdp -> "udp ${c.localHost} -> ${c.remoteHost}:${c.remotePort}"
                 is SessionAction.BindUdp -> "bind-udp ${c.channel} ${c.localHost}:${c.localPort}"
                 is SessionAction.SendDatagram -> "datagram ${c.bytes.text()}"
+                is SessionAction.SendDatagramTo -> "datagram-to ${c.host}:${c.port} ${c.bytes.text()}"
                 is SessionEvent.Diagnostic -> "diag"
                 is SessionEvent -> "event $c"
             }
@@ -920,6 +921,96 @@ class WirelessReceiverSessionTest {
         d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
         d.btData(WirelessChannel.BLUETOOTH_CONTROL, "hs")
         assertEquals(listOf("rfcomm-connect BLUETOOTH_AUTH $RECONNECT_UUID 通道 9"), d.btData(WirelessChannel.BLUETOOTH_CONTROL, "cmd4-uuid"))
+    }
+
+    @Test
+    fun reconnectKeepsScanningWhenPhoneClosesSystemServiceChannel() {
+        // 扫描时先撞上手机的系统服务通道（PBAP 读通讯录、MAP 读短信、HFP 通话）：用户点「不允许」后
+        // 手机会直接关连接。这不是「手机不同意连 OpenHC」，只是这条通道不对，必须接着试下一个通道，
+        // 不能结束整轮扫描（P9 实测：以前一结束就再也连不上，只能取消配对重来）。
+        val d = Driver()
+        d.startReconnect(channel = 6)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        assertEquals(
+            listOf(
+                "rfcomm-close BLUETOOTH_CONTROL", "diag",
+                "event RememberedChannelStale(通道 6 已失效)",
+                "rfcomm-connect BLUETOOTH_CONTROL $controlUuid 通道 30 加密",
+            ),
+            d.btClosed(WirelessChannel.BLUETOOTH_CONTROL),
+        )
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
+    }
+
+    @Test
+    fun reconnectKeepsScanningWhenSystemServiceChannelErrors() {
+        // 撞上系统服务通道时手机也可能不关连接、而是让读写出错：同样接着试下一个通道。
+        val d = Driver()
+        d.startReconnect(channel = 6)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        assertEquals(
+            listOf(
+                "rfcomm-close BLUETOOTH_CONTROL", "diag",
+                "event RememberedChannelStale(通道 6 已失效)",
+                "rfcomm-connect BLUETOOTH_CONTROL $controlUuid 通道 30 加密",
+            ),
+            d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL),
+        )
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
+    }
+
+    @Test
+    fun rememberedChannelForgottenWhenClosedAfterConnect() {
+        // 按「记住的通道号」回连：连上了但没走通握手就被手机关掉（撞上 PBAP/MAP 这类系统服务通道，
+        // 用户在手机上点了「不允许」）。这个号已经不对了，要通知调用方忘掉它，否则下次回连还先在这个号上白撞。
+        val d = Driver()
+        d.startReconnect(channel = 6)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btClosed(WirelessChannel.BLUETOOTH_CONTROL)
+        val stale = d.outputs.filterIsInstance<WirelessEvent.RememberedChannelStale>()
+        assertEquals(1, stale.size)
+        assertEquals(6, stale.single().channel)
+        assertEquals(WirelessSynthetic.PHONE_BLUETOOTH, stale.single().address)
+        // 照样接着扫描，不结束会话。
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
+    }
+
+    @Test
+    fun rememberedChannelForgottenOnlyOnce() {
+        // 同一个记住的号，后面几个通道也失败时不重复报失效（只报一次）。
+        val d = Driver()
+        d.startReconnect(channel = 6)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btClosed(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        assertEquals(1, d.outputs.count { it is WirelessEvent.RememberedChannelStale })
+    }
+
+    @Test
+    fun scannedChannelIsNotReportedStale() {
+        // 没记住过通道号（按 SDP 连）时逐通道扫描：现试出来的号本来就没记住，不能误报成「记住的通道失效」。
+        val d = Driver()
+        d.startReconnect()
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btClosed(WirelessChannel.BLUETOOTH_CONTROL)
+        assertTrue(d.outputs.none { it is WirelessEvent.RememberedChannelStale })
+    }
+
+    @Test
+    fun reconnectStopsWhenPhoneClosesAfterHandshake() {
+        // 握手已经走通（车机已经在请手机开认证子通道）之后再被关，才是真的「手机不同意」，照旧结束。
+        val d = Driver()
+        d.startReconnect(channel = 6)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btData(WirelessChannel.BLUETOOTH_CONTROL, "hs")
+        assertEquals(
+            listOf(
+                "rfcomm-close BLUETOOTH_CONTROL",
+                "event Ended(主动回连没成（手机关了蓝牙控制通道）)",
+            ),
+            d.btClosed(WirelessChannel.BLUETOOTH_CONTROL),
+        )
     }
 
     @Test

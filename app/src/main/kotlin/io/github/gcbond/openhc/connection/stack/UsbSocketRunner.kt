@@ -1099,6 +1099,7 @@ class UsbSocketRunner(
                 is SessionAction.OpenUdp -> openUdp(output)
                 is SessionAction.BindUdp -> bindUdp(output)
                 is SessionAction.SendDatagram -> sendDatagram(output)
+                is SessionAction.SendDatagramTo -> sendDatagramTo(output)
                 is SessionEvent -> deliver(output)
             }
         }
@@ -1221,6 +1222,18 @@ class UsbSocketRunner(
         val address = ipv4ToInt(target.first) ?: return
         stack.sendUdp(address, target.second, resource.port, action.bytes)
         drainOutboundPackets()
+    }
+
+    /** 往指定地址发一个 UDP 数据报（socket 是 bind 出来的，目标逐包给）。 */
+    private fun sendDatagramTo(action: SessionAction.SendDatagramTo) {
+        val resource = synchronized(lock) { resources[action.id] } as? Resource.Udp ?: return
+        val address = ipv4ToInt(action.host)
+        if (address == null) {
+            options.log("UDP 发送的目标地址不是 IPv4：${action.host}")
+            return
+        }
+        stack.sendUdp(address, action.port, resource.port, action.bytes)
+        for (packet in stack.takeOutboundPackets()) sendIpPacket(packet)
     }
 
     private fun closeResource(id: Int) {
