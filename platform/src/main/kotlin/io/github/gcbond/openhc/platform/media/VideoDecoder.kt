@@ -333,7 +333,7 @@ class VideoDecoder @JvmOverloads constructor(
     var lastStats: VideoStats? = null
         private set
 
-    private val thread = HandlerThread("OpenHC-VideoDecoder").also { it.start() }
+    private val thread = HandlerThread("OpenHC-VideoDecoder", android.os.Process.THREAD_PRIORITY_DISPLAY).also { it.start() }
     private val handler = Handler(thread.looper)
     /** 异步模式的回调对象。`MediaCodec.Callback` 是 API 21 才有，安卓 4.1～4.4 上不建（走同步轮询）。 */
     private val codecCallback: CodecCallback? by lazy {

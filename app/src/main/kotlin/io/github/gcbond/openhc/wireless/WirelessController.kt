@@ -301,24 +301,27 @@ class WirelessController(
     internal fun onAnwPhone(
         phone: io.github.gcbond.openhc.platform.bluetooth.AnwPeer.Phone?,
         verifiedAt: Long,
+        prepared: AnwBluetooth? = null,
     ) = post {
-        val address = phone?.address
-        val known = address != null && wirelessPrefs.knownPhones.any { it.equals(address, true) }
-        val busy = attempt != null || waitingForUi || wiredActive() || phoneOnCable()
-        if (!anwGate.observe(address, known, wirelessPrefs.anwAutoConnect, busy) || address == null) return@post
-        val name = phone?.name?.trim()?.takeIf { it.isNotBlank() && it.toByteArray().size <= 128 }
-            ?: fallbackPhoneName(address)
-        DiagnosticLog.log("OpenHC-AnwAuto", "原厂免提已确认历史手机，尝试一次 FE35 回连")
-        val preparingAt = SystemClock.elapsedRealtime()
-        apply(WirelessSignal.AnwChecking(true))
-        try {
-            begin(Kind.RECONNECT, reconnect = ReconnectTarget(address, name))
-        } finally {
-            if (attempt == null) apply(WirelessSignal.AnwChecking(false))
-        }
-        attempt?.let { current ->
-            DiagnosticLog.log("OpenHC-AnwAuto", "[${current.id}] verified_to_attempt_ms=${current.startedAt - verifiedAt} " +
-                "dispatch_gate_ms=${preparingAt - verifiedAt} prepare_ms=${current.startedAt - preparingAt}")
+        withPendingBinding(prepared, { attempt?.anw }, { it.close() }) {
+            val address = phone?.address
+            val known = address != null && wirelessPrefs.knownPhones.any { it.equals(address, true) }
+            val busy = attempt != null || waitingForUi || wiredActive() || phoneOnCable()
+            if (!anwGate.observe(address, known, wirelessPrefs.anwAutoConnect, busy) || address == null) return@post
+            val name = phone?.name?.trim()?.takeIf { it.isNotBlank() && it.toByteArray().size <= 128 }
+                ?: fallbackPhoneName(address)
+            DiagnosticLog.log("OpenHC-AnwAuto", "原厂免提已确认历史手机，尝试一次 FE35 回连")
+            val preparingAt = SystemClock.elapsedRealtime()
+            apply(WirelessSignal.AnwChecking(true))
+            try {
+                begin(Kind.RECONNECT, reconnect = ReconnectTarget(address, name), prepared = prepared)
+            } finally {
+                if (attempt == null) apply(WirelessSignal.AnwChecking(false))
+            }
+            attempt?.let { current ->
+                DiagnosticLog.log("OpenHC-AnwAuto", "[${current.id}] binding_reused=${prepared != null && current.anw === prepared} verified_to_attempt_ms=${current.startedAt - verifiedAt} " +
+                    "dispatch_gate_ms=${preparingAt - verifiedAt} prepare_ms=${current.startedAt - preparingAt}")
+            }
         }
     }
 
@@ -545,14 +548,15 @@ class WirelessController(
         resumeWiredAfter: Boolean = false,
         dial: ReconnectTarget? = null,
         subnetRetry: Boolean = false,
+        prepared: AnwBluetooth? = null,
     ) {
         if (attempt != null) return
-        val anw = if (wirelessPrefs.anwScan && (kind == Kind.MANUAL || kind == Kind.RECONNECT)) AnwBluetooth(app) else null
+        val anw = if (wirelessPrefs.anwScan && (kind == Kind.MANUAL || kind == Kind.RECONNECT)) prepared ?: AnwBluetooth(app) else null
         try {
             beginWithTransport(kind, bluetoothTrigger, reconnect, resumeWiredAfter, dial, anw, subnetRetry)
         } finally {
             // Address lookup binds the service before a session exists. Release on every early return.
-            if (anw != null && attempt?.anw !== anw) anw.close()
+            if (anw != null && anw !== prepared && attempt?.anw !== anw) anw.close()
         }
     }
 
@@ -657,7 +661,8 @@ class WirelessController(
             }
             // 拿不到 adapter 说明这台机器根本没有蓝牙硬件：外置 dongle 也替不了它（广播、监听都要走它）。
             if (adapter == null && !settings.externalBluetooth) {
-            return blocked(kind, WirelessNotice.BluetoothOff, AutoHold.BLUETOOTH_OFF)
+                return blocked(kind, WirelessNotice.BluetoothOff, AutoHold.BLUETOOTH_OFF)
+            }
         }
         val wifi = WifiStatus.read(app)
         val missing = WirelessPermissions.missing(Build.VERSION.SDK_INT) { granted(it) }
@@ -1458,7 +1463,7 @@ class WirelessController(
         val runner: SocketRunner = SocketRunner(
             bridge,
             { event -> onProtocolEvent(this, event) },
-            SocketRunner.Options(threadName = "OpenHC-Wireless-$id", log = { AppLog.i(TAG, "[$id] 执行器：$it") }),
+            SocketRunner.Options(onThreadStart = io.github.gcbond.openhc.connection.SessionThreadPriority::apply, threadName = "OpenHC-Wireless-$id", log = { AppLog.i(TAG, "[$id] 执行器：$it") }),
         )
         init {
             mic.attach { bytes, done ->
@@ -1567,7 +1572,7 @@ class WirelessController(
         }
         // 在协议线程上同步建好解码器：之后的帧也在这个线程上送，保证第一帧到时解码器已经接上。
         if (current.anw != null && (event is SessionEvent.Authenticated || event is SessionEvent.VideoStarted)) {
-            DiagnosticLog.log("OpenHC-AnwAuto", "[${current.id}] attempt_ms=${SystemClock.elapsedRealtime() - current.startedAt} stage=${event.javaClass.simpleName}")
+            DiagnosticLog.log("OpenHC-AnwAuto", "[${current.id}] boot_ms=${SystemClock.elapsedRealtime()} attempt_ms=${SystemClock.elapsedRealtime() - current.startedAt} stage=${event.javaClass.simpleName}")
         }
         if (event is SessionEvent.VideoNegotiated) prepareDecoder(current, event.video)
         // 回车机桌面（点「车机」图标）：在协议线程上直接投给界面层，不等调度线程。
@@ -1592,7 +1597,7 @@ class WirelessController(
         if (current.anw != null && (event is WirelessEvent.PhoneBluetoothConnected ||
                 event is WirelessEvent.BluetoothHandshakeCompleted || event is WirelessEvent.WifiNetworkReady ||
                 event is WirelessEvent.DataChannelNegotiated || event is WirelessEvent.ConnectionInfoSent)) {
-            DiagnosticLog.log("OpenHC-AnwAuto", "[${current.id}] attempt_ms=${SystemClock.elapsedRealtime() - current.startedAt} stage=${event.javaClass.simpleName}")
+            DiagnosticLog.log("OpenHC-AnwAuto", "[${current.id}] boot_ms=${SystemClock.elapsedRealtime()} attempt_ms=${SystemClock.elapsedRealtime() - current.startedAt} stage=${event.javaClass.simpleName}")
         }
         AppLog.i(TAG, "[${current.id}] $event")
         DiagnosticLog.log(TAG, "[${current.id}] $event")

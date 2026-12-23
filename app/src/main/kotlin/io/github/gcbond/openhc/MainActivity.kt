@@ -166,10 +166,21 @@ class MainActivity : Activity() {
 
         root = FrameLayout(this).apply { setBackgroundColor(io.github.gcbond.openhc.ui.Palette.Background) }
         setContentView(root)
+        root.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                root.viewTreeObserver.removeOnPreDrawListener(this)
+                DiagLog.i(TAG, "first_predraw_boot_ms=${android.os.SystemClock.elapsedRealtime()}")
+                return true
+            }
+        })
 
         if (savedInstanceState == null) handleLaunch(intent)
         observe()
-        registerReceiver(relayPausedReceiver, android.content.IntentFilter(io.github.gcbond.openhc.relay.RelayClientActivity.ACTION_RELAY_PAUSED))
+        androidx.core.content.ContextCompat.registerReceiver(
+            this, relayPausedReceiver,
+            android.content.IntentFilter(io.github.gcbond.openhc.relay.RelayClientActivity.ACTION_RELAY_PAUSED),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         registerReceiver(usbStateReceiver, android.content.IntentFilter("android.hardware.usb.action.USB_STATE"))
     }
 
@@ -833,6 +844,8 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private var resumedForCable = false
+
     override fun onResume() {
         super.onResume()
         // 从桌面回来：中转端仍在持续推流，直接重新进投屏页重连 relay 拿画面，不重启中转端连接。
@@ -856,6 +869,17 @@ class MainActivity : Activity() {
         wireless.onAppForeground()
         // 正在等 USB 授权时被别的应用抢走前台，回来要补一次：授权其实给了就直接继续，没给就重新弹框。
         // 必须排在 startIfPlugged 之前——它只在「没在连接」时才动手，等授权时是有连接的。
+        resumedForCable = true
+        if (!controller.state.value.active && (application as OpenHcApp).anwMonitor != null &&
+            WirelessPreferences(this).anwAutoConnect && intent.action != android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            root.postOnAnimation(scheduleCable)
+        } else probeCable.run()
+    }
+
+    private val scheduleCable = Runnable { root.post(probeCable) }
+
+    private val probeCable = Runnable {
+        if (!resumedForCable) return@Runnable
         controller.onUiForeground()
         // 回到前台时手机插着、没在连接、也没在这次插入上点过停止：当作刚插上（插线优先）。
         // 还没同意过 VPN 授权时不自动弹授权框（拒绝后每次回到前台都会弹），等用户点首页的按钮。
@@ -864,6 +888,9 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        resumedForCable = false
+        root.removeCallbacks(scheduleCable)
+        root.removeCallbacks(probeCable)
         performanceDialog?.dismiss()
         io.github.gcbond.openhc.connection.CarHome.detach(this)
         super.onPause()

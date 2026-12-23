@@ -1,6 +1,5 @@
 package io.github.gcbond.openhc.diagnostics
 
-import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -58,14 +57,24 @@ class VehicleDiagnosticMonitorTest {
     }
 
     @Test fun unavailableServicesBackOffRatherThanPollingAtNormalRate() {
-        val reads = Collections.synchronizedList(mutableListOf<Long>())
-        val twice = CountDownLatch(2)
+        val time = AtomicLong(100)
+        val output = LinkedBlockingQueue<String>()
+        val reads = AtomicInteger()
+        val second = CountDownLatch(1)
+        val beforeDeadline = CountDownLatch(3)
         VehicleDiagnosticMonitor(read = {
-            reads.add(System.nanoTime()); twice.countDown()
+            if (reads.incrementAndGet() == 2) second.countDown()
             mapOf("speed_status" to "missing_service", "reverse_status" to "permission_denied")
-        }, emit = {}, periodMs = 10, failureBackoffMs = 120).use { monitor ->
-            monitor.setActive(true); assertTrue(twice.await(2, TimeUnit.SECONDS)); monitor.setActive(false)
-            assertTrue(TimeUnit.NANOSECONDS.toMillis(reads[1] - reads[0]) >= 120)
+        }, emit = { output.add(it) }, clock = {
+            time.get().also { if (it == 219L) beforeDeadline.countDown() }
+        }, periodMs = 10, failureBackoffMs = 120).use { monitor ->
+            monitor.setActive(true)
+            output.sample()
+            time.set(219)
+            assertTrue(beforeDeadline.await(2, TimeUnit.SECONDS))
+            assertEquals(1, reads.get())
+            time.set(220)
+            assertTrue(second.await(2, TimeUnit.SECONDS))
         }
     }
 

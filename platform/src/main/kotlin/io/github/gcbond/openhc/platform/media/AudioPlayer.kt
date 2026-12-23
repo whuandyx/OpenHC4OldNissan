@@ -150,6 +150,7 @@ class AudioPlayer(
     private var trackRate = 0
     private var trackChannels = 0
     private var trackFrameBytes = 4
+    private val headWatch = PlaybackHeadWatch()
     private var framesWritten = 0L
     private var playing = false
     private var smoother: PcmTransitionSmoother? = null
@@ -409,6 +410,7 @@ class AudioPlayer(
         trackChannels = channels
         smoother = tuning.transitionMillis.takeIf { it > 0 }?.let { PcmTransitionSmoother(sampleRate, channels, it) }
         trackFrameBytes = frameBytes
+        headWatch.reset()
         framesWritten = 0
         playing = false
         outputClock.reset()
@@ -503,6 +505,7 @@ class AudioPlayer(
             idle = { Thread.sleep(5) },
             clockMillis = { System.nanoTime() / 1_000_000 },
         )
+        if (result.bytes > 0) headWatch.reset()
         framesWritten += result.bytes / trackFrameBytes
         recordWritten((result.bytes / trackFrameBytes).toLong())
         if (beginning && result.bytes > 0) {
@@ -541,6 +544,7 @@ class AudioPlayer(
         val result = PcmWriteLoop.write(length, trackFrameBytes, { closed || dead },
             { done, count -> io.github.gcbond.openhc.platform.compat.PlatformCompat.writeBlocking(t, data, offset + done, count) },
             { Thread.sleep(5) }, { System.nanoTime() / 1_000_000 })
+        if (result.bytes > 0) headWatch.reset()
         framesWritten += result.bytes / trackFrameBytes
         recordWritten((result.bytes / trackFrameBytes).toLong())
         result.failure?.let { fatal(it) }
@@ -588,9 +592,17 @@ class AudioPlayer(
     /** 队列空了：AudioTrack 里也快放完时暂停，等重新攒够再放。 */
     private fun checkStarved() {
         val t = track ?: return
-        if (!playing || queue.bufferedFrames > 0) return
+        if (!playing || queue.bufferedFrames > 0) return headWatch.reset()
         val head = t.playbackHeadPosition.toLong() and UINT32
         val left = (framesWritten - head) and UINT32
+        // Some old AudioTracks stop advancing while still reporting an unplayed tail.
+        if (headWatch.stalled(head, SystemClock.elapsedRealtime())) {
+            if (!queue.tryStarveIfStillEmpty()) return headWatch.reset()
+            DiagLog.w("OpenHC-Audio", "playback_head_stalled pending_frames=$left")
+            continuity?.paused()
+            flushStarved(t)
+            return
+        }
         continuity?.let { flow ->
             val padding = flow.silenceNeeded(left)
             if (padding > 0) {
@@ -612,6 +624,11 @@ class AudioPlayer(
             return
         }
         if (left > trackRate.toLong() * LOW_WATER_MILLIS / 1000) return
+        if (!queue.tryStarveIfStillEmpty()) return
+        flushStarved(t)
+    }
+
+    private fun flushStarved(t: AudioTrack) {
         t.pause()
         // 暂停后把音轨里还没播的残量丢掉：不丢的话，重新开始放时这块旧数据会被再送一遍，
         // 表现就是「同一句话重复好几遍」（实机踩到，微信语音通话尤其明显——它的数据断断续续，
@@ -622,10 +639,10 @@ class AudioPlayer(
             // 音轨刚好在释放：忽略。
         }
         // flush 之后播放头归零，之后按 framesWritten 算积压要跟着重来。
+        headWatch.reset()
         framesWritten = 0
         playing = false
         outputClock.reset()
-        queue.onStarved()
         emit(Event.Starved(queue.starvations))
     }
 

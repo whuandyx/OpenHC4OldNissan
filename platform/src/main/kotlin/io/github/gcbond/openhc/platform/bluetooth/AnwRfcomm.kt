@@ -135,16 +135,18 @@ class AnwBluetooth(
 
     /** Only called from the controller worker, never the main looper delivering the bind callback. */
     fun localAddress(): String? {
-        val info = appContext.packageManager.getApplicationInfo(SERVICE_PACKAGE, 0)
-        val digest = File(info.sourceDir).inputStream().use { anwFirmwareDigest(it) }
-        val expected = "7de9db2389a44c6f5e11c8fc04cc74d73c688d81c48aeb32ec302ec91ede27fa"
-        check(digest.indices.all { digest[it] == expected.substring(it*2, it*2+2).toInt(16).toByte() }) {
-            "Unknown ANW firmware"
+        if (!bound) {
+            val info = appContext.packageManager.getApplicationInfo(SERVICE_PACKAGE, 0)
+            val digest = File(info.sourceDir).inputStream().use { anwFirmwareDigest(it) }
+            val expected = "7de9db2389a44c6f5e11c8fc04cc74d73c688d81c48aeb32ec302ec91ede27fa"
+            check(digest.indices.all { digest[it] == expected.substring(it*2, it*2+2).toInt(16).toByte() }) {
+                "Unknown ANW firmware"
+            }
+            serviceUid = info.uid
+            val intent = Intent(SERVICE_ACTION).setClassName(SERVICE_PACKAGE, SERVICE_CLASS)
+            bound = appContext.bindService(intent, serviceConnection, 0)
         }
-        serviceUid = info.uid
-        val intent = Intent(SERVICE_ACTION).setClassName(SERVICE_PACKAGE, SERVICE_CLASS)
-        bound = appContext.bindService(intent, serviceConnection, 0)
-        if (!bound || !boundLatch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS) ||
+        if (lost || !bound || !boundLatch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS) ||
             binder?.interfaceDescriptor != SERVICE_DESCRIPTOR) throw IOException("ANW bind failed")
         if (readInt(3) != 1) throw IOException("ANW Bluetooth off")
         return AnwPeer.normalize(transactString(TRANSACTION_READ_LOCAL_ADDRESS)).also { localAddressValue = it }

@@ -96,7 +96,7 @@ object RelayDiscovery {
     /** 探测单个 IP 是否为有效接收设备。 */
     fun probe(ip: String, timeoutMs: Int = 250): ReceiverInfo? {
         return try {
-            Socket().use { s ->
+            Socket().useSocket { s ->
                 s.connect(InetSocketAddress(ip, PORT), timeoutMs)
                 s.soTimeout = timeoutMs
                 val out = DataOutputStream(s.getOutputStream())
@@ -112,7 +112,7 @@ object RelayDiscovery {
     /** 通知指定接收设备连到我（中转）的 IP。 */
     fun requestConnect(receiverIp: String, relayIp: String, timeoutMs: Int = 400): Boolean {
         return try {
-            Socket().use { s ->
+            Socket().useSocket { s ->
                 s.connect(InetSocketAddress(receiverIp, PORT), timeoutMs)
                 s.soTimeout = timeoutMs
                 val out = DataOutputStream(s.getOutputStream())

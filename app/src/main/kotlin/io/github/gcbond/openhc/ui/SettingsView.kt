@@ -1816,6 +1816,12 @@ internal class SettingsView(context: Context) : ScrollView(context) {
 
     /** 内置蓝牙：读系统已配对设备，删除走 removeBond 并清掉应用里的 known_phones。 */
     private fun showSystemPairedList() {
+        if (android.os.Build.VERSION.SDK_INT >= 31 &&
+            context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(context, "请先允许连接附近设备。", Toast.LENGTH_SHORT).show()
+            return
+        }
         val adapter = BluetoothStatus.adapter(context)
         if (adapter == null) {
             Toast.makeText(context, "这台车机没有蓝牙适配器。", Toast.LENGTH_SHORT).show()
@@ -1833,7 +1839,10 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         }.sortedBy { it.second }
         showDeviceListDialog("已配对列表（本机蓝牙）", items) { address ->
             val device = try {
-                adapter.bondedDevices?.firstOrNull { it.address.equals(address, ignoreCase = true) }
+                if (android.os.Build.VERSION.SDK_INT >= 31 &&
+                    context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED) null
+                else adapter.bondedDevices?.firstOrNull { it.address.equals(address, ignoreCase = true) }
             } catch (e: Exception) {
                 null
             }

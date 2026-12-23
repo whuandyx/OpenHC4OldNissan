@@ -105,10 +105,9 @@ class ConnectionController(context: Context) {
     private val app: Context = context.applicationContext ?: context
     private val settings = AppSettings(app)
     private val recoveryPreferences = RecoveryPreferences(app)
-    private val worker = HandlerThread("OpenHC-Connection").also { it.start() }
-    private val handler = Handler(worker.looper)
+    private val handler by lazy { Handler(HandlerThread("OpenHC-Connection").also { it.start() }.looper) }
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val usbManager = app.getSystemService(Context.USB_SERVICE) as? UsbManager
+    private val usbManager by lazy { app.getSystemService(Context.USB_SERVICE) as? UsbManager }
     /** 信任库目录：不参与备份的应用私有目录。第一次取会建目录，所以留到调度线程上用到时再取。 */
     private val trustDir by lazy { io.github.gcbond.openhc.compat.Compat.noBackupDir(app, TRUST_DIR) }
 
@@ -630,7 +629,7 @@ class ConnectionController(context: Context) {
         val runner: SocketRunner = SocketRunner(
             session,
             { event -> onProtocolEvent(this, event) },
-            SocketRunner.Options(threadName = "OpenHC-Session-$id", log = { DiagLog.i(TAG_SESSION, "[$id] $it") }),
+            SocketRunner.Options(onThreadStart = io.github.gcbond.openhc.connection.SessionThreadPriority::apply, threadName = "OpenHC-Session-$id", log = { DiagLog.i(TAG_SESSION, "[$id] $it") }),
         )
 
         /**

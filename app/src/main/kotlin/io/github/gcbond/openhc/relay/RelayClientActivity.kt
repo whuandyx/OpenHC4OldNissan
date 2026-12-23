@@ -108,10 +108,10 @@ class RelayClientActivity : Activity() {
         })
         root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
-        registerReceiver(stopReceiver, IntentFilter().apply {
+        androidx.core.content.ContextCompat.registerReceiver(this, stopReceiver, IntentFilter().apply {
             addAction(ACTION_RELAY_STOPPED)
             addAction(ACTION_RELAY_HOME)
-        })
+        }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
 
         decoder = VideoDecoder(object : VideoDecoder.Listener {
             override fun onVideoSizeChanged(width: Int, height: Int) {
@@ -271,7 +271,8 @@ class RelayClientActivity : Activity() {
         players.clear()
     }
 
-    @Suppress("DEPRECATION")
+    @android.annotation.SuppressLint("GestureBackNavigation") // API 19 Activity, same as MainActivity.
+    @Deprecated("Android 4 legacy back button")
     override fun onBackPressed() {
         // 画面中 → 显示控制层（不退出）；控制层/等待中 → 停止并回到接收等待页。
         if (showingFrame) { userWantsControl = true; showControl() } else stopAndExit()

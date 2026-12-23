@@ -109,6 +109,7 @@ internal class AudioOutput(
 
     /** 一路声音。[sounding] 跟着播放器的「开始出声 / 放空」走，焦点按它算这个用途还在不在响。 */
     private inner class Stream(val key: StreamKey, val usage: AudioUsage) : AudioPlayer.Listener {
+        val gapTrace = AudioGapTrace()
         lateinit var player: AudioPlayer
         var packets = 0L
         var pcmFrames = 0L
@@ -252,6 +253,9 @@ internal class AudioOutput(
             }
             val stream = streamFor(packet, stale) ?: return
             val target = stream.player
+            stream.gapTrace.observe(now, packet.sequence, packet.timestamp, packet.ssrc)?.let {
+                DiagnosticLog.log(TAG, "[$attemptId] ${packet.route} $it")
+            }
             target.recordArrival(now)
             if (packet.codec == AudioCodec.PCM) stream.pcmFrames += packet.length / target.format.frameBytes
             when (packet.codec) {

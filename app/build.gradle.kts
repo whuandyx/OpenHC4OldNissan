@@ -217,7 +217,7 @@ android {
         // 【0.4.0】合并 phone-relay 的 0.3.9 中转模式（relay）：中转端只转发音视频、
         // 本机不投屏；接收端按渠道分播放器，有线中转支持多网卡/记忆中转 IP。
         // 同时包含外挂 USB 蓝牙（用户态 HCI/L2CAP/SDP/RFCOMM）的扫码修复与快速回连。
-        versionCode = 332
+        versionCode = 334
         versionName = "0.4.0-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true
@@ -259,7 +259,7 @@ android {
             isDebuggable = false
             isJniDebuggable = false
             buildConfigField("boolean", "ROOT_USB_FALLBACK", "true")
-            versionNameSuffix = "-nissan-vehicle15"
+            versionNameSuffix = "-nissan-vehicle17"
             if (anwTrial) {
                 applicationIdSuffix = ".anw"
                 versionNameSuffix = "-nissan-anw1"

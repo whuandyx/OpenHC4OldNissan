@@ -82,23 +82,24 @@ class OpenHcApp : Application() {
         DiagLog.enabled = DiagnosticLog.isEnabled()
         // 闪退堆栈也落进诊断日志：车机上普通应用读不到 logcat，不装这个最该看的现场反而拿不到。
         CrashHandler.install("${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
-        // 平台层（USB、TUN、解码器、声音）的日志接到同一个文件上，有线连接的现场才拿得到。
-        DiagLog.sink = DiagnosticLog::append
-        // 「记录连接日志」开关也管平台层：关掉后那边连 logcat 都不打。
-        DiagLog.enabled = DiagnosticLog.isEnabled()
         registerActivityLifecycleCallbacks(uiVisibility)
         val prefs = WirelessPreferences(this)
         if (prefs.homeMode == AnwHomeMode.BOTH) {
-            anwMonitor = AnwPhoneMonitor(this, prefs) { phone ->
+            anwMonitor = AnwPhoneMonitor(this, prefs) { phone, binding ->
                 val verifiedAt = android.os.SystemClock.elapsedRealtime()
-                if (phone != null && prefs.anwAutoConnect) wireless.onAnwPhone(phone, verifiedAt)
-                else wirelessIfCreated?.onAnwPhone(phone, verifiedAt)
+                if (phone != null && prefs.anwAutoConnect) {
+                    wireless.onAnwPhone(phone, verifiedAt, binding)
+                    binding != null
+                } else {
+                    wirelessIfCreated?.onAnwPhone(phone, verifiedAt)
+                    false
+                }
             }.also { it.start() }
         }
         // 查询结果仍由主线程发布，工作线程可与 USB 快照采集并行。
         val monitorAt = android.os.SystemClock.elapsedRealtime()
         logProcessStart()
-        DiagLog.i("OpenHC-App", "attach_dex_ms=${dexReadyAt - attachAt} init_to_monitor_ms=${monitorAt - dexReadyAt} " +
+        DiagLog.i("OpenHC-App", "process_boot_ms=$attachAt attach_dex_ms=${dexReadyAt - attachAt} init_to_monitor_ms=${monitorAt - dexReadyAt} " +
             "snapshot_ms=${android.os.SystemClock.elapsedRealtime() - monitorAt} monitor=${anwMonitor != null}")
         // 有线开始时无线让出等回连，有线结束后无线再回到等待。
         connection.addHostListener {
@@ -130,10 +131,10 @@ class OpenHcApp : Application() {
             "进程启动（pid $pid）"
         }
         DiagLog.i("OpenHC-App", "$head；机型 ${Build.MANUFACTURER} ${Build.MODEL}，安卓 ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）")
-        val usbCount = try {
+        val usbCount = if (anwMonitor != null && WirelessPreferences(this).anwAutoConnect) "延后" else try {
             (getSystemService(android.content.Context.USB_SERVICE) as? android.hardware.usb.UsbManager)?.deviceList?.size?.toString() ?: "不可用"
         } catch (_: RuntimeException) { "读取失败" }
-        DiagLog.i("OpenHC-App", "启动快照：开机已过 ${android.os.SystemClock.elapsedRealtime()}ms，标准 USB 枚举 $usbCount 个；${settings.pendingControlDiagnostic()}")
+        DiagLog.i("OpenHC-App", "启动快照：开机已过 ${android.os.SystemClock.elapsedRealtime()}ms，标准 USB 枚举 $usbCount；${settings.pendingControlDiagnostic()}")
         settings.processRunning = true
     }
 

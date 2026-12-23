@@ -167,7 +167,7 @@ class RelayControlClient(
     private fun loop() {
         while (running) {
             try {
-                Socket(host, RelayControlConst.PORT).use { s ->
+                Socket(host, RelayControlConst.PORT).useSocket { s ->
                     val o = s.getOutputStream()
                     out = o
                     val input = DataInputStream(s.getInputStream().buffered())
@@ -203,5 +203,13 @@ class RelayControlClient(
         running = false
         out = null
         try { thread?.interrupt() } catch (_: Exception) {}
+    }
+}
+/** Android 4.1–4.3 Socket does not implement Closeable. */
+internal inline fun <T> Socket.useSocket(block: (Socket) -> T): T {
+    try {
+        return block(this)
+    } finally {
+        try { close() } catch (_: java.io.IOException) { }
     }
 }

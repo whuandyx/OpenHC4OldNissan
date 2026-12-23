@@ -138,7 +138,6 @@ internal class NcmUsbLink private constructor(
                     lastError = "接口抢回来了，但数据口备用设置没生效：设成 $dataAlternateSetting，读回 $readBack"
                     return false
                 }
-                }
                 // 端点 HALT 也要清：抢接口时如果对方正在传输，端点会被置成 HALT，
                 // 之后每次 bulkTransfer 都立刻返回 -1（0ms），光把接口 claim 回来是不够的。
                 // 实测（2026-12-02 日志）reclaim 成功但读仍是 0ms -1，就是这个原因。

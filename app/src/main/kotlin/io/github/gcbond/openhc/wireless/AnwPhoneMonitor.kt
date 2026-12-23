@@ -18,7 +18,7 @@ import java.util.concurrent.Executors
 
 /** P350 process lifetime, read-only. Scheduling and result publication stay on the main looper. */
 internal class AnwPhoneMonitor(private val app: Context, private val prefs: WirelessPreferences,
-    private val onVerified: (AnwPeer.Phone?) -> Unit,
+    private val onVerified: (AnwPeer.Phone?, AnwBluetooth?) -> Boolean,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "OpenHC-AnwHfp").apply { isDaemon = true } }
@@ -94,43 +94,44 @@ internal class AnwPhoneMonitor(private val app: Context, private val prefs: Wire
         worker.execute {
             var error = ""
             var phone: AnwPeer.Phone? = null
+            val bt = AnwBluetooth(app)
             val result = try {
-                val bt = AnwBluetooth(app)
-                try {
-                    val local = checkNotNull(bt.localAddress())
-                    phone = bt.connectedPhoneInfo(local)
-                    AnwPhoneState.fromQuery(phone?.address, prefs.knownPhones)
-                } finally {
-                    bt.close()
-                }
+                val local = checkNotNull(bt.localAddress())
+                phone = bt.connectedPhoneInfo(local)
+                AnwPhoneState.fromQuery(phone?.address, prefs.knownPhones)
             } catch (e: Exception) {
                 error = " error=${e.javaClass.simpleName}"
                 AnwPhoneState(AnwPhoneState.Phase.UNAVAILABLE)
             }
             val completedAt = SystemClock.elapsedRealtime()
-            main.post {
-                busy = false
-                if (closed) return@post
-                // An event arrived during a Binder call. Query once for the latest state.
-                if (token != generation) {
-                    schedule(trigger.initialDelayMillis)
-                    return@post
+            if (!main.post {
+                var transferred = false
+                try {
+                    busy = false
+                    if (closed) return@post
+                    // An event arrived during a Binder call. Query once for the latest state.
+                    if (token != generation) {
+                        schedule(trigger.initialDelayMillis)
+                        return@post
+                    }
+                    current.value = result
+                    DiagnosticLog.log(TAG, "boot_ms=$requestedAt source=$trigger attempt=$attempt state=${result.phase} " +
+                        "suffix=${result.suffix.ifEmpty { "-" }} known=${result.known}$error " +
+                        "trigger_ms=${SystemClock.elapsedRealtime() - requestedAt} query_ms=${completedAt - submittedAt} " +
+                        "publish_ms=${SystemClock.elapsedRealtime() - completedAt}")
+                    val retry = trigger.retryDelay(result.phase, attempt)
+                    if (result.phase == AnwPhoneState.Phase.DISCONNECTED ||
+                        (result.phase == AnwPhoneState.Phase.CONNECTED && retry == null)) {
+                        transferred = onVerified(phone, bt.takeIf { result.known })
+                    }
+                    retry?.let {
+                        attempt++
+                        schedule(it)
+                    }
+                } finally {
+                    if (!transferred) bt.close()
                 }
-                current.value = result
-                DiagnosticLog.log(TAG, "source=$trigger attempt=$attempt state=${result.phase} " +
-                    "suffix=${result.suffix.ifEmpty { "-" }} known=${result.known}$error " +
-                    "trigger_ms=${SystemClock.elapsedRealtime() - requestedAt} query_ms=${completedAt - submittedAt} " +
-                    "publish_ms=${SystemClock.elapsedRealtime() - completedAt}")
-                val retry = trigger.retryDelay(result.phase, attempt)
-                if (result.phase == AnwPhoneState.Phase.DISCONNECTED ||
-                    (result.phase == AnwPhoneState.Phase.CONNECTED && retry == null)) {
-                    onVerified(phone)
-                }
-                retry?.let {
-                    attempt++
-                    schedule(it)
-                }
-            }
+            }) bt.close()
         }
     }
 

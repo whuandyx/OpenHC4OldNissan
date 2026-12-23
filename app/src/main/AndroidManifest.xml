@@ -157,7 +157,8 @@
             android:name=".startup.BootStartReceiver"
             android:enabled="false"
             android:exported="true">
-            <intent-filter>
+            <!-- Opt-in only. Request earlier delivery in the API 19 ordered boot queue. -->
+            <intent-filter android:priority="100">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
