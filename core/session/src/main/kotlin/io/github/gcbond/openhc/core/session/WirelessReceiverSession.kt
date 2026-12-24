@@ -213,6 +213,9 @@ class WirelessReceiverSession internal constructor(
     private var authDeadline: Long? = null
     private var networkDeadline: Long? = null
     private var joinDeadline: Long? = null
+    private var networkRetried = false
+    private var retryNetworkAt: Long? = null
+    private var peerMacRetryAt: Long? = null
 
     /** 是否已经输出过 [WirelessEvent.Ended]。 */
     val isEnded: Boolean get() = ended
@@ -223,7 +226,7 @@ class WirelessReceiverSession internal constructor(
             if (ended) return null
             val handshake = nearby?.takeIf { control?.state == State.OPEN }?.nextTickAtMillis
             return listOfNotNull(
-                handshake, reconnectDeadline, reconnectRetryDeadline, authAcceptDeadline, authDeadline, networkDeadline, joinDeadline,
+                handshake, reconnectDeadline, reconnectRetryDeadline, authAcceptDeadline, authDeadline, networkDeadline, joinDeadline, retryNetworkAt, peerMacRetryAt,
                 wired?.nextTickAtMillis,
             ).minOrNull()
         }
@@ -513,7 +516,8 @@ class WirelessReceiverSession internal constructor(
             ep === control && reconnect != null && !authSucceeded -> {
                 val what = if (ep.state == State.OPENING) "连不上手机" else "蓝牙控制通道出错"
                 if (singleDial) {
-                    finish(WirelessEndReason.ReconnectFailed("单次 ANW 拨号失败：$what：$message"), nowMillis, out)
+                    finish(WirelessEndReason.ReconnectFailed("单次 ANW 拨号失败：$what：$message",
+                        retryTransport = authRequestedAt == 0L && authConn == null && !awaitingPhone), nowMillis, out)
                     return@session
                 }
                 // 连都连不上（车机蓝牙栈按 SDP 查到了服务却不建链，报 read ret: -1）时也逐个通道试：
@@ -525,6 +529,7 @@ class WirelessReceiverSession internal constructor(
                 finish(WirelessEndReason.ReconnectFailed("$what：$message"), nowMillis, out)
             }
             ep === network -> {
+                if (ep.state == State.OPENING && retryOpeningNetwork(nowMillis, out)) return@session
                 val what = if (ep.state == State.OPENING) "建网失败" else "网络出错"
                 finish(WirelessEndReason.Failed(WirelessStep.WIFI_NETWORK, "$what：$message"), nowMillis, out)
             }
@@ -574,9 +579,24 @@ class WirelessReceiverSession internal constructor(
             finish(WirelessEndReason.Failed(WirelessStep.AUTH, detail), nowMillis, out)
         }
         if (due(authDeadline, nowMillis)) finish(WirelessEndReason.Failed(WirelessStep.AUTH, "认证超时"), nowMillis, out)
-        if (due(networkDeadline, nowMillis)) finish(WirelessEndReason.Failed(WirelessStep.WIFI_NETWORK, "建网超时"), nowMillis, out)
-        if (due(joinDeadline, nowMillis)) {
-            finish(WirelessEndReason.Failed(WirelessStep.PHONE_JOIN, "手机没在时限内连上车机 WiFi 上的端口", phoneJoinTimeout = true), nowMillis, out)
+        if (!ended && due(retryNetworkAt, nowMillis)) {
+            retryNetworkAt = null
+            startNetwork(nowMillis, out)
+        }
+        if (!ended && due(networkDeadline, nowMillis) && !retryOpeningNetwork(nowMillis, out)) {
+            finish(WirelessEndReason.Failed(WirelessStep.WIFI_NETWORK, "建网超时"), nowMillis, out)
+        }
+        if (!ended && due(joinDeadline, nowMillis)) {
+            val detail = if (connectionInfoSent) "已发热点信息，未收到手机 TCP 连接" else "手机未返回 WiFi 地址，尚未发送连接信息"
+            finish(WirelessEndReason.Failed(WirelessStep.PHONE_JOIN, detail, phoneJoinTimeout = connectionInfoSent), nowMillis, out)
+        }
+        if (!ended && due(peerMacRetryAt, nowMillis)) {
+            peerMacRetryAt = null
+            if (!connectionInfoSent && control?.state == State.OPEN) {
+                val layer = checkNotNull(nearby)
+                diag(SessionLayer.SESSION, "未收到手机 WiFi 地址，沿用认证请求一次", out)
+                handleBluetooth(call(WirelessStep.PHONE_JOIN) { layer.requestPeerMac() }, nowMillis, out)
+            }
         }
         if (!ended) routeWired(nowMillis, out) { it.onTick(nowMillis) }
     }
@@ -656,7 +676,8 @@ class WirelessReceiverSession internal constructor(
         }
         if (singleDial) {
             finish(
-                WirelessEndReason.ReconnectFailed("单次 ANW 拨号握手超时（${timeout.progress}）"),
+                WirelessEndReason.ReconnectFailed("单次 ANW 拨号握手超时（${timeout.progress}）",
+                    retryTransport = authRequestedAt == 0L && authConn == null && !awaitingPhone),
                 nowMillis,
                 out,
             )
@@ -1030,6 +1051,18 @@ class WirelessReceiverSession internal constructor(
         }
     }
 
+    // Only retry before publishing any network information. Old endpoint events are ignored.
+    private fun retryOpeningNetwork(nowMillis: Long, out: Out): Boolean {
+        if (!singleDial || networkRetried || !authSucceeded || networkInfo != null ||
+            control?.state != State.OPEN || network?.state != State.OPENING) return false
+        networkRetried = true
+        close(network, out)
+        networkDeadline = null
+        retryNetworkAt = nowMillis + 2_000L
+        diag(SessionLayer.SESSION, "建网未完成，保留蓝牙认证，2 秒后重新建网一次", out)
+        return true
+    }
+
     private fun startNetwork(nowMillis: Long, out: Out) {
         val ep = newEndpoint(WirelessChannel.WIFI_NETWORK, listener = false)
         network = ep
@@ -1080,6 +1113,7 @@ class WirelessReceiverSession internal constructor(
         wifiPort = port
         macRequested = true
         joinDeadline = nowMillis + config.timeouts.phoneJoinMillis
+        if (singleDial) peerMacRetryAt = nowMillis + config.timeouts.phoneJoinMillis / 2
         val layer = checkNotNull(nearby)
         handleBluetooth(call(WirelessStep.PHONE_JOIN) { layer.requestPeerMac() }, nowMillis, out)
     }
@@ -1092,6 +1126,7 @@ class WirelessReceiverSession internal constructor(
             else -> {
                 val info = connectionInfo(checkNotNull(networkInfo), wifiPort)
                 connectionInfoSent = true
+                peerMacRetryAt = null
                 val layer = checkNotNull(nearby)
                 handleBluetooth(call(WirelessStep.PHONE_JOIN) { layer.sendConnectionInfo(info) }, nowMillis, out)
                 if (!ended) out.add(WirelessEvent.ConnectionInfoSent(wifiPort, mac, info.hotspotChannel))
@@ -1113,6 +1148,7 @@ class WirelessReceiverSession internal constructor(
                 is SessionEvent.ControlListening -> onWifiControlListening(o.port, nowMillis, out)
                 is SessionEvent.PhoneConnected -> {
                     phoneOnWifi = true
+                    peerMacRetryAt = null
                     joinDeadline = null
                     out.common(o)
                 }

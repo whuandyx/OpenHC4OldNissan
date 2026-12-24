@@ -236,7 +236,12 @@ sealed class WirelessEndReason {
      * 车机主动回连没成：连不上手机、手机不同意、关了连接或一直没回应。[needsPairing] 为 true 表示手机要求输码配对
      * （手机不认这台车了），要重新扫码。
      */
-    class ReconnectFailed(val detail: String, val needsPairing: Boolean = false) : WirelessEndReason() {
+    class ReconnectFailed(
+        val detail: String,
+        val needsPairing: Boolean = false,
+        /** Only transport failures before the phone has been asked to authorize. */
+        val retryTransport: Boolean = false,
+    ) : WirelessEndReason() {
         override fun toString() = "主动回连没成（$detail）"
     }
 

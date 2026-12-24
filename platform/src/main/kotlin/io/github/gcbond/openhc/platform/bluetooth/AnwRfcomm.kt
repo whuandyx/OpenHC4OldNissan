@@ -48,6 +48,7 @@ class AnwBluetooth(
     @Volatile private var binder: IBinder? = null
     @Volatile private var serviceUid = -1
     @Volatile private var lost = false
+    val serviceLost: Boolean get() = lost || binder?.isBinderAlive == false
     private var bound = false
     private var channelsWereListening = false
     private var initialized = false
@@ -121,7 +122,7 @@ class AnwBluetooth(
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            if (!lost) binder = service
+            if (!lost && !closing.get()) binder = service
             boundLatch.countDown()
         }
 
@@ -146,8 +147,8 @@ class AnwBluetooth(
             val intent = Intent(SERVICE_ACTION).setClassName(SERVICE_PACKAGE, SERVICE_CLASS)
             bound = appContext.bindService(intent, serviceConnection, 0)
         }
-        if (lost || !bound || !boundLatch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS) ||
-            binder?.interfaceDescriptor != SERVICE_DESCRIPTOR) throw IOException("ANW bind failed")
+        if (serviceLost || !bound || !boundLatch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS) ||
+            binder?.isBinderAlive != true || binder?.interfaceDescriptor != SERVICE_DESCRIPTOR) throw IOException("ANW bind failed")
         if (readInt(3) != 1) throw IOException("ANW Bluetooth off")
         return AnwPeer.normalize(transactString(TRANSACTION_READ_LOCAL_ADDRESS)).also { localAddressValue = it }
     }
@@ -184,6 +185,7 @@ class AnwBluetooth(
         if (readSocketStatus(PROFILE_SCO, 0) != 0) throw IOException("ANW SCO 音频通道正在使用")
         val control = uuidToAnwBytes(uuid).contentEquals(AnwPeer.controlGuid())
         val remoteChannel = if (control) {
+            if (cleaning.get() != 0) throw IOException("上次连接仍在收尾")
             if (readInt(233) != 0 || readInt(67) != 0) throw IOException("ANW 蓝牙正在使用")
             AnwPeer.freshControlChannel(service, normalized).also { client.noteChannel(it) }
         }
@@ -255,7 +257,7 @@ class AnwBluetooth(
     internal fun writeClient(index: Int, bytes: ByteArray): Int = write(index, bytes)
 
     internal fun closeClient(index: Int) {
-        endpoints.remove(index)
+        if (endpoints.remove(index) == null) return
         runCatching { transactUnit(TRANSACTION_SOCKET_DISCONNECT) { writeInt(index) } }
         waitForSlot(index)
     }
@@ -321,6 +323,7 @@ class AnwBluetooth(
         if (!keepConnection) {
             try { transactUnit(TRANSACTION_SOCKET_DISCONNECT) { writeInt(index) } } catch (_: Throwable) { }
             unregisterEndpoint(index, channel)
+            waitForSlot(index)
         }
     }
 
@@ -328,18 +331,25 @@ class AnwBluetooth(
         removeListener(index, channel, keepConnection = false)
     }
 
+    private val closing = java.util.concurrent.atomic.AtomicBoolean()
     override fun close() {
+        if (!closing.compareAndSet(false, true)) return
+        cleaning.incrementAndGet()
         enqueue {
-            endpoints.toMap().forEach { (_, endpoint) -> endpoint.hostClose() }
-            if (callbackRegistered) runCatching { transactUnit(TRANSACTION_UNREGISTER_CALLBACK) { writeStrongBinder(callback) } }
-            if (receiverRegistered) runCatching { appContext.unregisterReceiver(receiver) }
-            if (initialized && !lost) {
-                // 233 reports global initialization, not the status of a particular slot.
-                if (channelsWereListening) SystemClock.sleep(650)
-                runCatching { transactUnit(TRANSACTION_SOCKET_DEINIT) }
+            try {
+                endpoints.toMap().forEach { (_, endpoint) -> endpoint.hostClose() }
+                if (callbackRegistered) runCatching { transactUnit(TRANSACTION_UNREGISTER_CALLBACK) { writeStrongBinder(callback) } }
+                if (receiverRegistered) runCatching { appContext.unregisterReceiver(receiver) }
+                if (initialized && !lost) {
+                    // 233 reports global initialization, not the status of a particular slot.
+                    if (channelsWereListening) SystemClock.sleep(650)
+                    runCatching { transactUnit(TRANSACTION_SOCKET_DEINIT) }
+                }
+            } finally {
+                if (bound) runCatching { appContext.unbindService(serviceConnection) }
+                binder = null
+                cleaning.decrementAndGet()
             }
-            if (bound) runCatching { appContext.unbindService(serviceConnection) }
-            binder = null
         }
         io.shutdown()
         if (!io.awaitTermination(3, TimeUnit.SECONDS)) Log.w(TAG, "ANW cleanup still pending")
@@ -353,6 +363,11 @@ class AnwBluetooth(
     @Suppress("UnspecifiedRegisterReceiverFlag")
     private fun ensureReady() {
         if (initialized) return
+        if (cleaning.get() != 0) throw IOException("原厂蓝牙正在释放上次连接")
+        for (index in pendingSlots.keys) {
+            if (readSocketStatus(index) != 0) throw IOException("上次 RFCOMM 通道尚未释放")
+            pendingSlots.remove(index)
+        }
         if (readInt(233) != 0) throw IOException("原厂蓝牙 Socket 正在使用")
         val rc = readInt(TRANSACTION_SOCKET_INIT)
         initialized = true
@@ -448,11 +463,16 @@ class AnwBluetooth(
     }
 
     private fun waitForSlot(index: Int) {
+        pendingSlots[index] = true
         val deadline = SystemClock.elapsedRealtime() + SOCKET_CLOSE_WAIT_MS
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (runCatching { readSocketStatus(index) }.getOrDefault(0) == 0) return
+        while (!serviceLost && SystemClock.elapsedRealtime() < deadline) {
+            if (runCatching { readSocketStatus(index) }.getOrNull() == 0) {
+                pendingSlots.remove(index)
+                return
+            }
             SystemClock.sleep(SOCKET_CLOSE_POLL_MS)
         }
+        Log.w(TAG, "RFCOMM release unconfirmed, recheck before next SocketInit")
     }
 
     private fun waitForConnected(index: Int, client: AnwRfcommClient): Boolean {
@@ -488,6 +508,9 @@ class AnwBluetooth(
 
     companion object {
         private const val TAG = "OpenHC-AnwBluetooth"
+        // Shared by consecutive bindings. A timed-out cleanup may outlive its controller attempt.
+        private val pendingSlots = java.util.concurrent.ConcurrentHashMap<Int, Boolean>()
+        private val cleaning = java.util.concurrent.atomic.AtomicInteger()
         private const val SERVICE_PACKAGE = "com.anwsdk.service"
         private const val SERVICE_CLASS = "com.anwsdk.service.AnwSdkService"
         private const val SERVICE_ACTION = "$SERVICE_PACKAGE.AnwPhoneLink"
@@ -727,7 +750,11 @@ class AnwRfcommClient internal constructor(
     override fun incomingClosed() {
         if (ended) return
         ended = true
-        if (connected) events.onClosed() else events.onConnectFailed("ANW RFCOMM 在连接完成前断开")
+        when {
+            !connected -> events.onConnectFailed("ANW RFCOMM 在连接完成前断开")
+            host.serviceLost -> events.onConnectionError("ANW Binder 已断开")
+            else -> events.onClosed()
+        }
     }
 
     override fun hostClose() {

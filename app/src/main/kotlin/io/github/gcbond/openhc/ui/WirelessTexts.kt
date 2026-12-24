@@ -115,6 +115,10 @@ private fun permissionNames(context: Context, permissions: List<String>): String
 private fun endedText(context: Context, cause: WirelessEndCause, direct: Boolean): String {
     val reason = (cause as? WirelessEndCause.Session)?.reason
     // WiFi 段的结束与有线相同，沿用有线的说法。
+    if (reason is WirelessEndReason.Wired &&
+        reason.reason == io.github.gcbond.openhc.core.session.EndReason.ControlHandshakeTimeout) {
+        return context.getString(R.string.anw_tcp_timeout)
+    }
     if (reason is WirelessEndReason.Wired) return noticeText(context, Notice.Ended(EndCause.Session(reason.reason)))
     val text = when (cause) {
         WirelessEndCause.UserStop -> context.getString(R.string.end_user_stop)
@@ -128,10 +132,13 @@ private fun endedText(context: Context, cause: WirelessEndCause, direct: Boolean
 private fun wirelessEndText(context: Context, reason: WirelessEndReason, direct: Boolean): String = when (reason) {
     WirelessEndReason.LocalStop -> context.getString(R.string.end_user_stop)
     is WirelessEndReason.Wired -> reason.toString()
-    is WirelessEndReason.AuthFailed -> when (reason.failure) {
+    is WirelessEndReason.AuthFailed -> when (val failure = reason.failure) {
+        is AuthFailure.Peer -> if (failure.errorCode == 17) context.getString(R.string.anw_identity_failed)
+            else context.getString(R.string.anw_peer_failed, failure.errorCode)
+        is AuthFailure.Local -> context.getString(R.string.anw_local_failed, failure.error.code)
+        AuthFailure.UnsupportedConnection -> context.getString(R.string.anw_unsupported)
         is AuthFailure.ConnectionClosed -> context.getString(R.string.wireless_end_auth_closed)
         AuthFailure.NotTrusted -> context.getString(R.string.wireless_end_not_trusted)
-        else -> context.getString(R.string.wireless_end_auth_failed, reason.failure.toString())
     }
     is WirelessEndReason.Failed -> if (reason.step == SessionStep.BLUETOOTH && isListenFailure(reason.detail)) {
         // 开监听就被系统拒了（安卓 4.4 上只有一句 Error: -1），不是手机的问题。

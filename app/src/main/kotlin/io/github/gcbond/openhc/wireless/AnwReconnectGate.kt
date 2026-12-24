@@ -5,6 +5,8 @@ internal class AnwReconnectGate {
     private var handled: String? = null
     private var stopped = false
 
+    fun connected(address: String) { handled = address }
+
     fun stop() { stopped = true }
 
     fun observe(address: String?, known: Boolean, enabled: Boolean, busy: Boolean): Boolean {
@@ -13,9 +15,9 @@ internal class AnwReconnectGate {
             stopped = false
             return false
         }
-        if (!enabled || !known || stopped || handled == address) return false
+        if (!enabled || !known || stopped || handled == address || busy) return false
         handled = address
-        return !busy
+        return true
     }
 }
 

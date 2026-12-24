@@ -256,6 +256,7 @@ class WirelessController(
      * （手机自己回连在断开后一段时间内不会来，车机拨号不受这个限制）。运行时权限由界面先申请好（见 [WirelessStartFlow]）。
      */
     fun start() = post {
+        cancelAnwRecovery()
         if (attempt != null) {
             // 上一次连接还占着位子。老代码这里直接 return@post —— 界面看着像「点了没反应」，
             // 日志里一条痕迹都没有，排查起来只能靠猜。先记一句，再把已经死掉的收掉。
@@ -297,6 +298,59 @@ class WirelessController(
     }
 
     private val anwGate = AnwReconnectGate()
+    // Controller looper only. Identity of the target invalidates queued work across HFP changes.
+    private var autoTarget: ReconnectTarget? = null
+    private var retryTask: Runnable? = null
+    private var recheckWhenIdle = false
+
+    private fun cancelAnwRecovery() {
+        retryTask?.let { handler.removeCallbacks(it) }
+        retryTask = null
+        autoTarget = null
+        recheckWhenIdle = false
+    }
+
+    private fun recheckIdlePhone() {
+        if (!recheckWhenIdle || attempt != null || waitingForUi || wiredActive() || phoneOnCable()) return
+        recheckWhenIdle = false
+        mainHandler.post { (app as? OpenHcApp)?.anwMonitor?.foreground() }
+    }
+
+    private fun canRecover(target: ReconnectTarget): Boolean =
+        target === autoTarget && !target.selected && wirelessPrefs.anwScan && wirelessPrefs.anwAutoConnect &&
+            !wirelessPrefs.wiredOnly && !wiredActive() && !phoneOnCable() &&
+            wirelessPrefs.knownPhones.any { it.equals(target.address, true) }
+
+    private fun retryAnw(target: ReconnectTarget, alternate: Boolean, stage: String) {
+        if (target !== autoTarget || retryTask != null) return
+        val delay = when (target.retries) {
+            0 -> 2_000L
+            1 -> 5_000L
+            else -> return
+        }
+        if (!canRecover(target)) return
+        target.retries++
+        target.alternate = target.alternate || alternate
+        DiagnosticLog.log("OpenHC-AnwAuto", "stage=$stage retry=${target.retries} delay_ms=$delay alternate=${target.alternate}")
+        val task = Runnable {
+            if (autoTarget !== target) return@Runnable
+            retryTask = null
+            if (attempt != null || waitingForUi || !canRecover(target)) return@Runnable
+            // Deliberately no prepared binding. Re-check firmware, live HFP peer and trust.
+            apply(WirelessSignal.AnwChecking(true))
+            try {
+                begin(Kind.RECONNECT, reconnect = target, subnetRetry = target.alternate)
+            } finally {
+                if (attempt == null) {
+                    apply(WirelessSignal.AnwChecking(false))
+                    refreshIdleStatus("原厂回连复核结束")
+                }
+                syncHotspotStandby()
+            }
+        }
+        retryTask = task
+        handler.postDelayed(task, delay)
+    }
 
     internal fun onAnwPhone(
         phone: io.github.gcbond.openhc.platform.bluetooth.AnwPeer.Phone?,
@@ -306,7 +360,10 @@ class WirelessController(
         withPendingBinding(prepared, { attempt?.anw }, { it.close() }) {
             val address = phone?.address
             val known = address != null && wirelessPrefs.knownPhones.any { it.equals(address, true) }
+            if (address == null || !known || !wirelessPrefs.anwAutoConnect ||
+                (autoTarget != null && autoTarget?.address != address)) cancelAnwRecovery()
             val busy = attempt != null || waitingForUi || wiredActive() || phoneOnCable()
+            if (busy && known && wirelessPrefs.anwAutoConnect) recheckWhenIdle = true
             if (!anwGate.observe(address, known, wirelessPrefs.anwAutoConnect, busy) || address == null) return@post
             val name = phone?.name?.trim()?.takeIf { it.isNotBlank() && it.toByteArray().size <= 128 }
                 ?: fallbackPhoneName(address)
@@ -314,7 +371,9 @@ class WirelessController(
             val preparingAt = SystemClock.elapsedRealtime()
             apply(WirelessSignal.AnwChecking(true))
             try {
-                begin(Kind.RECONNECT, reconnect = ReconnectTarget(address, name), prepared = prepared)
+                val target = ReconnectTarget(address, name)
+                autoTarget = target
+                begin(Kind.RECONNECT, reconnect = target, prepared = prepared)
             } finally {
                 if (attempt == null) apply(WirelessSignal.AnwChecking(false))
             }
@@ -327,6 +386,7 @@ class WirelessController(
 
     /** 停止后等原厂免提真正断开再恢复自动连接。 */
     fun stop() = post {
+        cancelAnwRecovery()
         if (wirelessPrefs.anwScan) anwGate.stop()
         val current = attempt
         apply(WirelessSignal.StopRequested)
@@ -362,6 +422,7 @@ class WirelessController(
         if (active == lastWiredActive) return@post
         lastWiredActive = active
         if (active) {
+            cancelAnwRecovery()
             yieldWaiting("有线连接开始了")
             if (attempt == null) {
                 setAutoHold(AutoHold.WIRED_ACTIVE)
@@ -376,21 +437,25 @@ class WirelessController(
                 return@post
             }
             refreshIdleStatus("有线连接结束了")
+            recheckIdlePhone()
         }
     }
 
     /** 有线马上要开始：手机还没连上的等待先让出；有线没真的开始（例如没给授权）时过一会儿回到等待。 */
     fun yieldToWired(plugged: Boolean = false) = post {
+        cancelAnwRecovery()
         yieldWaiting(if (plugged) "插上了手机" else "有线要开始", anyKind = plugged)
     }
 
     /** 从设置页回来：设置可能改了（例如刚打开「自动连接手机」），照界面回到前台一样按模式来一次。 */
     fun onSettingsClosed() = post {
+        if (!wirelessPrefs.anwAutoConnect || wirelessPrefs.wiredOnly) cancelAnwRecovery()
         if (attempt == null) autoConnectFromUi("从设置页回来")
     }
 
     /** 设置里切了「只用数据线连接」：开 → 手机还没连上的无线（等扫码、在拨）立刻停，之后不做无线；关 → 刷新空闲说明。 */
     fun onWiredOnlyChanged() = post {
+        if (!wirelessPrefs.anwAutoConnect || wirelessPrefs.wiredOnly) cancelAnwRecovery()
         syncBluetoothReceiver()
         cancelAutoRetry()
         if (!wirelessPrefs.wiredOnly) {
@@ -413,6 +478,7 @@ class WirelessController(
 
     /** 设置里切了「自动连接手机」的模式。 */
     fun onAutoConnectChanged() = post {
+        if (!wirelessPrefs.anwAutoConnect || wirelessPrefs.wiredOnly) cancelAnwRecovery()
         syncBluetoothReceiver()
         refreshIdleStatus("切了自动连接手机的模式")
         val mode = effectiveAutoConnectMode()
@@ -589,6 +655,7 @@ class WirelessController(
         val systemAddress = if (anw == null) DeviceInfo.systemBluetoothAddress(app) else try {
             anw.localAddress()
         } catch (e: Exception) {
+            if (reconnect != null) retryAnw(reconnect, false, "bind")
             AppLog.w(TAG, "ANW 初始化失败：${e.javaClass.simpleName}")
             return blocked(kind, WirelessNotice.StartFailed("请检查原厂蓝牙是否已开启"), AutoHold.START_FAILED)
         }
@@ -603,7 +670,12 @@ class WirelessController(
                 if (reconnect.selected) block(WirelessNotice.StartFailed("手机已从回连列表移除，请重新扫码"))
                 return
             }
-            val verified = runCatching { systemAddress?.let { anw.connectedPhoneAddress(it) } }.getOrNull()
+            val verified = try {
+                systemAddress?.let { anw.connectedPhoneAddress(it) }
+            } catch (e: Exception) {
+                retryAnw(reconnect, false, "hfp_query")
+                return blocked(kind, WirelessNotice.StartFailed("原厂蓝牙服务暂不可用，请确认免提已连接"), AutoHold.START_FAILED)
+            }
             if (verified != reconnect.address) {
                 DiagnosticLog.log("OpenHC-AnwAuto", "免提目标已变化，取消回连")
                 block(WirelessNotice.StartFailed("请先将目标手机连接到车机原厂蓝牙，再点回连"))
@@ -1040,6 +1112,7 @@ class WirelessController(
      * 真的拨出去了同样计入冷却和这次蓝牙连接（[ReconnectTriggers.commitDial]，在 [begin] 里记）。
      */
     fun reconnectPhone(address: String, why: String) = post {
+        cancelAnwRecovery()
         if (wirelessPrefs.anwScan) {
             if (attempt != null || waitingForUi) return@post
             if (wiredActive() || phoneOnCable()) return@post block(WirelessNotice.WiredActive)
@@ -1275,7 +1348,10 @@ class WirelessController(
     }
 
     /** 车机主动回连要拨的手机：蓝牙地址和设备名（请手机开认证子通道时的业务标签）。 */
-    private class ReconnectTarget(val address: String, val name: String, val selected: Boolean = false)
+    private class ReconnectTarget(val address: String, val name: String, val selected: Boolean = false) {
+        var retries = 0
+        var alternate = false
+    }
 
     /** 有线在等插线时来了要拨的手机：等有线停好后再拨。 */
     private class PendingReconnect(val address: String, val why: String)
@@ -1325,6 +1401,8 @@ class WirelessController(
     ) {
         /** 投屏开始过。 */
         var projected = false
+        var neighborSeen = false
+        var tcpConnected = false
 
         /** 这次连的手机的蓝牙地址：主动回连时是拨的那台，扫码时手机经蓝牙连上来才知道；投屏开始后记进「连成功过的手机」。 */
         var phoneAddress: String? = reconnect?.address
@@ -1592,6 +1670,18 @@ class WirelessController(
         post { onSessionEvent(current, event) }
     }
 
+    // ARP is only a positive hint. An empty or inaccessible table cannot prove absence.
+    private fun observeNeighbor(current: Attempt, mac: String) {
+        handler.postDelayed({
+            if (attempt === current && !current.tearingDown && !current.tcpConnected) {
+                if (AnwSubnet.neighborVisible(mac)) {
+                    current.neighborSeen = true
+                    DiagnosticLog.log("OpenHC-AnwAuto", "stage=wifi_neighbor tcp=pending")
+                } else observeNeighbor(current, mac)
+            }
+        }, 2_000L)
+    }
+
     /** 无线事件，在协议线程上（经执行器转来）。 */
     private fun onWirelessEvent(current: Attempt, event: WirelessEvent) {
         if (current.anw != null && (event is WirelessEvent.PhoneBluetoothConnected ||
@@ -1612,6 +1702,9 @@ class WirelessController(
                     current.phoneSeen = true
                     current.phoneAddress = event.address
                     current.beacon?.stop("手机经蓝牙连上了")
+                }
+                is WirelessEvent.ConnectionInfoSent -> if (current.anw != null && current.defaultAnwAp) {
+                    observeNeighbor(current, event.phoneMac)
                 }
                 is WirelessEvent.RememberedChannelStale -> {
                     // 手机端 App 重启过、通道号变了，或者撞上的是系统服务通道：忘掉，等这次连上后重新记。
@@ -1637,6 +1730,10 @@ class WirelessController(
 
     private fun onSessionEvent(current: Attempt, event: SessionEvent) {
         if (current !== attempt || current.finished) return
+        if (event is SessionEvent.PhoneConnected) {
+            current.tcpConnected = true
+            if (current.anw != null) DiagnosticLog.log("OpenHC-AnwAuto", "stage=tcp_connected")
+        }
         apply(WirelessSignal.Session(event))
         when (event) {
             // 投屏开始了才算连成功：记下这台手机，之后「自动连接手机」就会拨它。
@@ -1644,7 +1741,7 @@ class WirelessController(
                 current.projected = true
                 current.phoneAddress?.let { address ->
                     if (current.anw != null) {
-                        anwGate.observe(address, known = true, enabled = true, busy = true)
+                        anwGate.connected(address)
                     }
                     if (wirelessPrefs.rememberPhone(address)) AppLog.i(TAG, "记下连成功的手机（${MacText.mask(address)}），之后会自动连它")
                 }
@@ -1754,6 +1851,7 @@ class WirelessController(
         AppLog.i(TAG, "第 ${current.id} 次无线连接已收尾：$cause")
         apply(WirelessSignal.AttemptFinished(cause))
         afterAttempt(current)
+        recheckIdlePhone()
     }
 
     /** 一次连接收尾之后：回到空闲（更新空闲说明、退出前台）。 */
@@ -1772,6 +1870,25 @@ class WirelessController(
         }
         // 点「开始」时车机拨通了手机、手机却没跟着连（没确认、要输码……）：再亮一次二维码等扫码，这次不拨，不会来回重复。
         val reason = (current.causes.result() as? WirelessEndCause.Session)?.reason
+        if (current.anw != null && !current.projected && current.stopReason == null) {
+            val target = current.reconnect
+            val tcpTimeout = reason is WirelessEndReason.Failed && reason.phoneJoinTimeout
+            if (tcpTimeout) {
+                DiagnosticLog.log("OpenHC-AnwAuto", "stage=tcp_wait arp_peer=${current.neighborSeen}")
+            }
+            if (target != null && !target.selected) {
+                when {
+                    reason is WirelessEndReason.ReconnectFailed && !reason.needsPairing && reason.retryTransport ->
+                        retryAnw(target, false, if (current.anw.serviceLost) "binder" else "rfcomm")
+                    tcpTimeout && current.neighborSeen -> retryAnw(target, false, "tcp_wait")
+                    AnwSubnet.retry(reason, current.defaultAnwAp, current.subnetRetry, false, false, wiredActive()) ->
+                        retryAnw(target, true, "tcp_subnet")
+                    current.tcpConnected && reason is WirelessEndReason.Wired &&
+                        reason.reason == io.github.gcbond.openhc.core.session.EndReason.ControlHandshakeTimeout ->
+                        retryAnw(target, false, "tcp_handshake")
+                }
+            }
+        }
         if (current.kind == Kind.MANUAL && AnwSubnet.retry(reason, current.defaultAnwAp, current.subnetRetry,
                 current.stopReason != null, current.projected, wiredActive())) {
             DiagnosticLog.log("OpenHC-AnwSubnet", "默认网段等待 TCP 超时，重新扫码后尝试 47 网段一次")

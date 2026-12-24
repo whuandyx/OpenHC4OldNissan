@@ -50,9 +50,12 @@ class AnwReconnectGateTest {
         assertTrue(observe(b))
     }
 
-    @Test fun occupiedSessionDoesNotQueueDelayedDial() {
+    @Test fun busyDoesNotConsumeTheNextVerifiedObservation() {
         assertFalse(observe(busy = true))
+        assertTrue(observe())
         assertFalse(observe())
+        gate.connected(b)
+        assertFalse(observe(b))
         assertFalse(observe(null))
         assertTrue(observe())
     }

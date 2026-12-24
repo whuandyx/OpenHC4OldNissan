@@ -23,6 +23,20 @@ internal object AnwSubnet {
             reason is WirelessEndReason.Failed && reason.phoneJoinTimeout &&
             reason.step == io.github.gcbond.openhc.core.session.WirelessStep.PHONE_JOIN
 
+    fun neighborVisible(mac: String): Boolean {
+        val expected = mac.replace(":", "").replace("-", "")
+        if (expected.length != 12 || expected.all { it == '0' }) return false
+        return runCatching {
+            java.io.File("/proc/net/arp").useLines { rows ->
+                rows.any { line ->
+                    val fields = line.trim().split(Regex(" +"))
+                    fields.size >= 6 && fields[5] == "wlan0" && fields[2] == "0x2" &&
+                        fields[0].startsWith("192.168.43.") && fields[3].replace(":", "").equals(expected, true)
+                }
+            }
+        }.getOrDefault(false)
+    }
+
     fun update(ap: LocalHotspot) = LocalHotspot(ALTERNATE, ap.networkName, ap.bssid, ap.passphrase,
         ap.frequencyMhz, ap.interfaceName, ap.bssidSource, ap.frequencySource, ap.security)
 }

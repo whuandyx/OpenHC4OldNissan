@@ -157,4 +157,9 @@
     <string name="notification_waiting_text">用数据线把华为手机插到车机上</string>
     <string name="notification_replug_text">请拔掉数据线，等 5 秒以上再插回</string>
     <string name="notification_stopping_text">正在断开连接</string>
+    <string name="anw_identity_failed">手机未通过车机身份校验（17）。请确认安装包身份与原配对一致，回到首页重新扫码。</string>
+    <string name="anw_peer_failed">手机返回认证错误 %1$d，请检查手机上的 HiCar 提示后重新扫码。</string>
+    <string name="anw_local_failed">车机认证失败（%1$d），请检查安装包身份配置和配对记录。</string>
+    <string name="anw_unsupported">手机请求的认证方式不受支持，请检查手机 HiCar 版本。</string>
+    <string name="anw_tcp_timeout">手机已连上车机 TCP 端口，但控制握手超时。请保持手机 Wi-Fi 开启后重试。</string>
 </resources>

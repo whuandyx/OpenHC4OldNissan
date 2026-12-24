@@ -1,5 +1,7 @@
 # 日产车机适配与后续优化记录
 
+无线回连改动见 [vehicle18](docs/vehicle18.md)。本分支只打包，未做回归或实车验收。
+
 合版试验分支 `nissan/vehicle17` 的改动、验证范围和实车待办见 [vehicle17](docs/vehicle17.md)。下文保留 v4 原有记录。
 
 当前维护 `v4` 的 HSAE NTDA3_P350。实车为 vehicle13，vehicle14 已通过本地测试、日产 Lint 和发布构建，未安装。请先看[连接设计与权限](docs/NISSAN_CONNECTIONS.md)和[启动分析](docs/vehicle14-startup.md)。下文按历史版本保留当时的结论。
