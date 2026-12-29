@@ -1,0 +1,21 @@
+# IDE
+.idea/
+*.iml
+
+# Gradle / build output
+.gradle/
+.gradle-user/
+.android-user/
+build/
+app/build/
+local.properties
+
+# Local deliverables: APKs are intentionally not committed (repo policy)
+dist/
+
+# QEMU validation artifacts / ROM-derived files (kept local, not in git)
+validation/*.raw
+validation/*.log
+validation/*.bin
+validation/*.gz
+validation/initrd-payload/
