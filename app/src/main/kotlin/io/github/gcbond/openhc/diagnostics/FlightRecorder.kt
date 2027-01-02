@@ -25,6 +25,7 @@ internal class FlightRecorder(
     private val elapsed: () -> Long = { System.nanoTime() / 1_000_000 },
     private val limits: Limits = Limits(),
     private val collect: (File) -> Unit = {},
+    private val openIncident: (File) -> java.io.InputStream = { it.inputStream() },
     private val automaticCaptureEnabled: () -> Boolean = { true },
 ) : Closeable {
     data class Limits(
@@ -72,14 +73,22 @@ internal class FlightRecorder(
             root.listFiles()?.filter { it.name.startsWith(".export-") }?.forEach { remove(it) }
             newSession("startup", emptyMap())
         }
-        timer.scheduleWithFixedDelay({ submit(false) {
-            out?.flush()
-            val audioAt = lastAudioAt
-            if (automaticCaptureEnabled() && activeProjected && mediaRequested && audioAt != null && !idleCaptured && elapsed() - audioAt >= 15_000) {
-                idleCaptured = true
-                incidentOnWriter("audio_progress_unknown") // 仅采集，不认定暂停为故障，不改连接或音轨。
-            }
-        } }, 1, 1, TimeUnit.SECONDS)
+        timer.scheduleWithFixedDelay({ checkProgress() }, 1, 1, TimeUnit.SECONDS)
+    }
+
+    // Same writer ordering as session start/end, without writing a log line for every heartbeat.
+    fun audioProgress() {
+        val uptime = elapsed()
+        submit(false) { lastAudioAt = uptime; idleCaptured = false }
+    }
+
+    internal fun checkProgress() = submit(false) {
+        out?.flush()
+        val audioAt = lastAudioAt
+        if (automaticCaptureEnabled() && activeProjected && mediaRequested && audioAt != null && !idleCaptured && elapsed() - audioAt >= 15_000) {
+            idleCaptured = true
+            incidentOnWriter("audio_progress_unknown")
+        }
     }
 
     private fun submit(critical: Boolean, body: () -> Unit): Boolean = synchronized(submitLock) {
@@ -110,7 +119,6 @@ internal class FlightRecorder(
         val text = if (message.length <= 8192) message else message.take(4096) + "\n<truncated>\n" + message.takeLast(4096)
         submit(critical || text.contains("incident:") || safeTag.contains("Crash")) {
             append(safeTag, text, time, uptime)
-            if (safeTag.contains("Audio") && text.contains("已送进播放器")) { lastAudioAt = uptime; idleCaptured = false }
             if (text.contains("手机音频焦点")) {
                 if (text.contains("要焦点")) mediaRequested = true
                 else if (text.contains("放弃焦点")) mediaRequested = false
@@ -296,7 +304,7 @@ internal class FlightRecorder(
             properties.setProperty("pendingCaptures", pending.size.toString())
             val chosen = selected()
             properties.setProperty("selectedSessions", chosen.joinToString(",") { it.name })
-            File(dir, "bundle.properties").outputStream().use { properties.store(it, "OpenHC diagnostic bundle") }
+            val skipped = mutableListOf<String>()
             for (session in chosen) {
                 val target = File(dir, session.name); target.mkdirs()
                 for (file in session.listFiles().orEmpty()) {
@@ -306,11 +314,18 @@ internal class FlightRecorder(
                         val complete = File(file, "capture.complete").exists()
                         for (part in file.listFiles().orEmpty()) if (part.isFile && part.canonicalFile.parentFile == file.canonicalFile &&
                             (part.name in INCIDENT_FILES || (complete && part.name.matches(Regex("(?:root|app)-[a-z0-9_-]+\\.(?:txt|properties)"))))) {
-                            part.copyTo(File(child, part.name))
+                            // 旧版 su 可能以 0600 创建快照。只容忍源文件打开失败，写入失败仍需上报。
+                            val input = try { openIncident(part) } catch (_: java.io.FileNotFoundException) {
+                                skipped.add(part.relativeTo(root).invariantSeparatorsPath)
+                                continue
+                            }
+                            input.use { source -> File(child, part.name).outputStream().use { source.copyTo(it) } }
                         }
                     }
                 }
             }
+            properties.setProperty("skippedIncidentFiles", skipped.joinToString(","))
+            File(dir, "bundle.properties").outputStream().use { properties.store(it, "OpenHC diagnostic bundle") }
             dir
         }
         val partial = File(destination.parentFile, destination.name + ".part")

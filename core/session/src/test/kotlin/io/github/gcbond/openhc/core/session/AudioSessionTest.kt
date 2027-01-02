@@ -237,6 +237,17 @@ class AudioSessionTest {
         assertFalse(d.session.isEnded)
     }
 
+    @Test fun voiceButtonOnlyWritesOnLiveDeviceControlChannel() {
+        val d = Driver()
+        assertTrue(d.session.sendVoiceButton().isEmpty())
+        d.toDeviceReady()
+        val out = d.session.sendVoiceButton()
+        assertEquals(listOf("voice"), d.writes(out))
+        assertEquals(d.conn(SessionChannel.DMSDP_CONTROL), out.filterIsInstance<SessionAction.Write>().single().id)
+        d.session.stop(d.now)
+        assertTrue(d.session.sendVoiceButton().isEmpty())
+    }
+
     @Test
     fun carFocusChangeIsWrittenToTheDeviceControlConnection() {
         val d = Driver()

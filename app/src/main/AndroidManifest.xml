@@ -170,6 +170,7 @@
             android:foregroundServiceType="connectedDevice" />
 
         <!-- 无线投屏的前台服务：只由本应用自己启动。 -->
+        <service android:name=".wireless.AnwHfpService" android:exported="false" />
         <service
             android:name=".wireless.WirelessService"
             android:exported="false"

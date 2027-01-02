@@ -287,6 +287,7 @@ class WirelessController(
             AppLog.w(TAG, "第 ${current.id} 次连接的执行器已经结束却没收尾，现在强行收尾")
             current.finished = true
             current.tearingDown = true
+            if (current.anw != null && current.projected) AnwHfpService.end(app, current)
             current.beacon?.stop("强行收尾")
             apply(WirelessSignal.AttemptFinished(current.causes.result()))
             afterAttempt(current)
@@ -359,6 +360,10 @@ class WirelessController(
     ) = post {
         withPendingBinding(prepared, { attempt?.anw }, { it.close() }) {
             val address = phone?.address
+            attempt?.takeIf { it.projected && it.anw != null && !it.tearingDown }?.let {
+                AnwHfpService.verifiedPhone(app, it, address)
+            }
+            if (anwGate.isManagedDisconnect(address, AnwHfpService.intentionalDown())) return@post
             val known = address != null && wirelessPrefs.knownPhones.any { it.equals(address, true) }
             if (address == null || !known || !wirelessPrefs.anwAutoConnect ||
                 (autoTarget != null && autoTarget?.address != address)) cancelAnwRecovery()
@@ -858,7 +863,7 @@ class WirelessController(
         inputTarget = current
         DiagnosticLog.log(
             TAG,
-            "第 ${current.id} 次无线连接（${when (kind) { Kind.AUTO -> "等已配对的手机回连"; Kind.RECONNECT -> "车机主动回连"; Kind.MANUAL -> "用户开始" }}）：" +
+            "第 ${current.id} 次无线连接（${when (kind) { Kind.AUTO -> "等已配对的手机回连"; Kind.RECONNECT -> if (reconnect?.selected == true) "手动选择手机回连" else "自动回连"; Kind.MANUAL -> "用户开始" }}）：" +
                 "蓝牙地址来源 ${bluetooth.source}，deviceId ${config.deviceId.take(4)}…，" +
                 "画布 ${display.width}x${display.height}@${display.fps} dpi ${display.dpi}，系统 ${Build.VERSION.SDK_INT}，$wifi，" +
                 "已配对手机 ${trustStore.peerCount} 台，声音 ${audio ?: "关"}，" +
@@ -1403,6 +1408,9 @@ class WirelessController(
         var projected = false
         var neighborSeen = false
         var tcpConnected = false
+        val subnetMode = wirelessPrefs.subnetMode
+        private val linkReset = IdleLinkReset()
+        val useAlternate = subnetMode.useAlternate(wirelessPrefs.lastGateway, subnetRetry)
 
         /** 这次连的手机的蓝牙地址：主动回连时是拨的那台，扫码时手机经蓝牙连上来才知道；投屏开始后记进「连成功过的手机」。 */
         var phoneAddress: String? = reconnect?.address
@@ -1428,7 +1436,9 @@ class WirelessController(
         val startedAt = SystemClock.elapsedRealtime()
 
         /** 车机媒体键的去处（[MediaKeys]）：按键在主线程上转进来，投到协议线程上经桥接发给手机。 */
-        val keys = MediaKeys.Target("无线 #$id") { key ->
+        val keys = MediaKeys.Target("无线 #$id", voice = {
+            if (!tearingDown) runner.submit { if (tearingDown) emptyList() else MediaKeys.voiceNow(bridge::sendVoiceButton) }
+        }) { key ->
             if (!tearingDown) runner.submit { MediaKeys.sendNow("无线 #$id", key, bridge::sendInput) }
         }
         val mediaKeysDeclared = config.mediaKeyInput
@@ -1522,7 +1532,8 @@ class WirelessController(
                     // 收尾已经开始（停止之前排着的认证通过才走到这里）：别把收尾马上要排的复查取消掉。
                     if (!tearingDown) wifiRestore.onHotspotRequested()
                     val listener = if (anw != null && !io.github.gcbond.openhc.BuildConfig.ANW_TRIAL) {
-                        AnwSubnetEvents(app, events, subnetRetry, { tearingDown }) { defaultAnwAp = true }
+                        DiagnosticLog.log("OpenHC-AnwSubnet", "[$id] mode=$subnetMode alternate=$useAlternate")
+                        AnwSubnetEvents(app, events, useAlternate, linkReset, { tearingDown }) { activeGateway = it }
                     } else null
                     val handle = LocalHotspotOwner.get(app).create(listener ?: events) { AppLog.i(TAG, "[$id] 热点：$it") }
                     listener?.handle(handle) ?: handle
@@ -1556,7 +1567,8 @@ class WirelessController(
         var keyNegotiated = false
         @Volatile
         var tearingDown = false
-        @Volatile var defaultAnwAp = false
+        @Volatile var activeGateway: String? = null
+        val defaultAnwAp: Boolean get() = activeGateway == AnwSubnet.DEFAULT
         var finished = false
 
         /** 手机经蓝牙连上过。 */
@@ -1738,10 +1750,13 @@ class WirelessController(
         when (event) {
             // 投屏开始了才算连成功：记下这台手机，之后「自动连接手机」就会拨它。
             is SessionEvent.VideoStarted -> {
+                if (!current.projected) current.activeGateway?.let { wirelessPrefs.lastGateway = it }
+                val firstVideo = !current.projected
                 current.projected = true
                 current.phoneAddress?.let { address ->
                     if (current.anw != null) {
                         anwGate.connected(address)
+                        if (firstVideo && !current.tearingDown) AnwHfpService.begin(app, current, address)
                     }
                     if (wirelessPrefs.rememberPhone(address)) AppLog.i(TAG, "记下连成功的手机（${MacText.mask(address)}），之后会自动连它")
                 }
@@ -1816,6 +1831,7 @@ class WirelessController(
     private fun teardown(current: Attempt) {
         if (current.tearingDown) return
         current.tearingDown = true
+        if (current.anw != null && current.projected) AnwHfpService.end(app, current)
         current.inputReady = false
         MediaKeys.gone(current.keys)
         // 0. 先停广播：收尾可能要几秒，别让手机这时再按广播连过来。
@@ -1881,7 +1897,7 @@ class WirelessController(
                     reason is WirelessEndReason.ReconnectFailed && !reason.needsPairing && reason.retryTransport ->
                         retryAnw(target, false, if (current.anw.serviceLost) "binder" else "rfcomm")
                     tcpTimeout && current.neighborSeen -> retryAnw(target, false, "tcp_wait")
-                    AnwSubnet.retry(reason, current.defaultAnwAp, current.subnetRetry, false, false, wiredActive()) ->
+                    current.subnetMode == AnwSubnetMode.AUTO && AnwSubnet.retry(reason, current.defaultAnwAp, current.subnetRetry, false, false, wiredActive()) ->
                         retryAnw(target, true, "tcp_subnet")
                     current.tcpConnected && reason is WirelessEndReason.Wired &&
                         reason.reason == io.github.gcbond.openhc.core.session.EndReason.ControlHandshakeTimeout ->
@@ -1889,7 +1905,8 @@ class WirelessController(
                 }
             }
         }
-        if (current.kind == Kind.MANUAL && AnwSubnet.retry(reason, current.defaultAnwAp, current.subnetRetry,
+        if (current.kind == Kind.MANUAL && current.subnetMode == AnwSubnetMode.AUTO &&
+            AnwSubnet.retry(reason, current.activeGateway == AnwSubnet.DEFAULT, current.subnetRetry,
                 current.stopReason != null, current.projected, wiredActive())) {
             DiagnosticLog.log("OpenHC-AnwSubnet", "默认网段等待 TCP 超时，重新扫码后尝试 47 网段一次")
             begin(Kind.MANUAL, subnetRetry = true)

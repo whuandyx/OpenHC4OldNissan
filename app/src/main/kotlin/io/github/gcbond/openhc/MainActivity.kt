@@ -35,7 +35,7 @@ import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.PendingSetting
 import io.github.gcbond.openhc.settings.ReconnectReminder
 import io.github.gcbond.openhc.settings.WirelessPreferences
-import io.github.gcbond.openhc.wireless.AnwPhoneChoices
+import io.github.gcbond.openhc.ui.PhonePickerDialog
 import io.github.gcbond.openhc.settings.WiredNetworkMode
 import io.github.gcbond.openhc.settings.WiredNetworkPreferences
 import io.github.gcbond.openhc.startup.BootStart
@@ -141,6 +141,7 @@ class MainActivity : Activity() {
     private var relayNoReceiverStopped = false
     private var settingsView: SettingsView? = null
     private var projectionView: ProjectionView? = null
+    private var phonePicker: PhonePickerDialog? = null
     private var performanceDialog: io.github.gcbond.openhc.ui.PerformanceDialog? = null
 
     private var screen = Screen.HOME
@@ -216,6 +217,7 @@ class MainActivity : Activity() {
         try { unregisterReceiver(relayPausedReceiver) } catch (_: IllegalArgumentException) {}
         try { unregisterReceiver(usbStateReceiver) } catch (_: IllegalArgumentException) {}
         projectionView?.attachDecoder(null)
+        phonePicker?.dismiss()
         super.onDestroy()
     }
 
@@ -228,6 +230,7 @@ class MainActivity : Activity() {
     private fun renderCurrent() {
         val wired = controller.state.value
         val w = wireless.state.value
+        if (w.phase != WirelessPhase.IDLE || wired.phase == Phase.PROJECTING) phonePicker?.dismiss()
         // 中转模式本机不出画面（画面经 relay 交给接收端）：不自动切投屏页，也不停留在投屏页。
         val relayMode = io.github.gcbond.openhc.settings.RelayPreferences(this).isRelay
 
@@ -417,40 +420,21 @@ class MainActivity : Activity() {
         renderCurrent()
     }
 
-    private fun showAnwPhones(editing: Boolean = false) {
+    private fun showAnwPhones() {
+        if (phonePicker?.isShowing == true) return
         val prefs = WirelessPreferences(this)
-        val phones = prefs.knownPhoneList.asReversed()
-        val dialog = android.app.AlertDialog.Builder(this)
-            .setTitle(if (editing) "选择要移除的手机" else "选择手机回连")
-            .setNegativeButton(android.R.string.cancel, null)
-        if (phones.isEmpty()) {
-            dialog.setMessage("暂无无线连接记录，请先扫码连接。")
-        } else {
-            val labels = phones.map { address ->
-                val label = PhoneLabel.of(this, address)
-                val suffix = AnwPhoneChoices.suffix(phones, address)
-                if (label.endsWith(suffix)) label else "$label · $suffix"
-            }
-            dialog.setItems(labels.toTypedArray()) { _, index ->
-                val address = phones[index]
-                if (!editing) {
-                    wirelessStart.reconnect(address, "首页选择手机")
-                } else {
-                    android.app.AlertDialog.Builder(this)
-                        .setTitle("移除 ${labels[index]}？")
-                        .setMessage("仅移除 OpenHC 回连记录，保留原厂蓝牙配对和 HiCar 认证。再次扫码连接成功后会重新加入。")
-                        .setNegativeButton(android.R.string.cancel) { _, _ -> showAnwPhones(true) }
-                        .setPositiveButton("移除") { _, _ ->
-                            prefs.removeReconnectPhone(address)
-                            (application as OpenHcApp).anwMonitor?.foreground()
-                            showAnwPhones()
-                        }.show()
-                }
-            }
-            dialog.setNeutralButton(if (editing) "完成" else "编辑") { _, _ -> showAnwPhones(!editing) }
-        }
-        if (!editing) dialog.setPositiveButton("重新扫码") { _, _ -> wirelessStart.start() }
-        dialog.show()
+        val picker = PhonePickerDialog(
+            this, prefs.knownPhoneList,
+            connect = { wirelessStart.reconnect(it, "首页选择手机") },
+            scan = { wirelessStart.start() },
+            forget = {
+                prefs.removeReconnectPhone(it)
+                (application as OpenHcApp).anwMonitor?.foreground()
+            },
+        )
+        phonePicker = picker
+        picker.setOnDismissListener { if (phonePicker === picker) phonePicker = null }
+        picker.show()
     }
 
     /**

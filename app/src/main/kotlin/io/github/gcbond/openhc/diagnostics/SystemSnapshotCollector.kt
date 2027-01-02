@@ -20,6 +20,13 @@ internal class SystemSnapshotCollector(private val context: Context) {
                     context.assets.open("root-usb-helper.dex").use { input -> temporary.outputStream().use { input.copyTo(it) } }
                     check(temporary.renameTo(helper)) { "cannot replace diagnostic helper" }
                 }
+                // 由应用在私有目录创建，helper 只截断写入，避免继承 su 的属主和 umask。
+                for (name in listOf("status.properties", "process.txt", "threads.txt")) {
+                    File(folder, "root-$name").createNewFile()
+                }
+                for (label in listOf("vehicle", "window", "vehicle-events", "audio", "audio-flinger", "cpu", "usb", "kernel", "logcat")) {
+                    for (ext in listOf("txt", "properties")) File(folder, "root-$label.$ext").createNewFile()
+                }
                 val command = "CLASSPATH=${quote(helper.absolutePath)} exec /system/bin/app_process /system/bin " +
                     "io.github.gcbond.openhc.root.RootDiagnostics ${quote(folder.absolutePath)} ${Process.myPid()}"
                 runner.run(listOf("su", "-c", command), 11_000, 4096)
@@ -28,13 +35,15 @@ internal class SystemSnapshotCollector(private val context: Context) {
         save(folder, "app-root-attempt", rootResult)
         val evidence = Properties()
         val status = File(folder, "root-status.properties")
-        if (status.exists()) status.inputStream().use { evidence.load(it) }
+        try {
+            if (status.length() > 0) status.inputStream().use { evidence.load(it) }
+        } catch (_: java.io.IOException) { evidence.clear() }
         val hasRoot = evidence.getProperty("root") == "true" && evidence.getProperty("uid") == "0"
         Properties().apply {
             setProperty("verifiedRoot", hasRoot.toString())
             setProperty("actualUid", evidence.getProperty("uid") ?: "unknown")
             setProperty("attemptStatus", rootResult.status)
-            setProperty("evidencePresent", status.exists().toString())
+            setProperty("evidencePresent", evidence.isNotEmpty().toString())
         }.also { props -> File(folder, "app-root-verification.properties").outputStream().use { props.store(it, "OpenHC root verification") } }
         io.github.gcbond.openhc.platform.compat.DiagLog.i(
             "OpenHC-Diagnostics",

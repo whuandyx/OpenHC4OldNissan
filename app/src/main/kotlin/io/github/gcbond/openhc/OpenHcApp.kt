@@ -83,6 +83,7 @@ class OpenHcApp : Application() {
         // 闪退堆栈也落进诊断日志：车机上普通应用读不到 logcat，不装这个最该看的现场反而拿不到。
         CrashHandler.install("${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
         registerActivityLifecycleCallbacks(uiVisibility)
+        io.github.gcbond.openhc.wireless.AnwHfpService.recover(this)
         val prefs = WirelessPreferences(this)
         if (prefs.homeMode == AnwHomeMode.BOTH) {
             anwMonitor = AnwPhoneMonitor(this, prefs) { phone, binding ->

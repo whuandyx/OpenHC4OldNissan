@@ -1,6 +1,7 @@
 package io.github.gcbond.openhc.settings
 
 import android.content.Context
+import io.github.gcbond.openhc.wireless.AnwSubnetMode
 import io.github.gcbond.openhc.wireless.AnwPhoneChoices
 import android.os.Build
 import io.github.gcbond.openhc.BuildConfig
@@ -20,6 +21,14 @@ class WirelessPreferences(context: Context) {
     val anwScan = homeMode != AnwHomeMode.WIRED
 
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    internal var subnetMode: AnwSubnetMode
+        get() = AnwSubnetMode.parse(prefs.getString("anw_subnet_mode", null))
+        set(value) = prefs.edit { putString("anw_subnet_mode", value.name) }
+
+    internal var lastGateway: String?
+        get() = prefs.getString("anw_last_gateway", null)
+        set(value) = prefs.edit { putString("anw_last_gateway", value) }
 
     internal var anwAutoConnect: Boolean
         get() = homeMode == AnwHomeMode.BOTH && prefs.getBoolean("anw_hfp_auto", true)

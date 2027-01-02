@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit
 class AnwBluetooth(
     context: Context,
     private val threadName: String = "OpenHC-AnwBluetooth",
+    private val profileOnly: Boolean = false,
 ) : AutoCloseable {
 
     private val appContext = context.applicationContext
@@ -159,6 +160,27 @@ class AnwBluetooth(
 
     fun connectedPhoneAddress(localAddress: String): String? =
         AnwPeer.currentPhone(binder ?: throw IOException("ANW disconnected"), localAddress)
+
+    // P350 phone profiles only. localAddress() verifies the firmware and binds without SocketInit.
+    fun hfpStatus(): Int = readSocketStatus(0, 0)
+
+    fun switchHandsFree(peer: String, restore: Boolean, allowed: () -> Boolean): Boolean {
+        check(profileOnly)
+        val local = localAddressValue ?: return false
+        if (AnwPeer.normalize(peer) != peer || local == peer) return false
+        if (readInt(3) != 1 || readInt(67) != 0 || readSocketStatus(PROFILE_SOCKET, 0) != 0 ||
+            readSocketStatus(PROFILE_SCO, 0) != 0 || readInt(TRANSACTION_GET_CALL_STATUS) != 0) return false
+        if (restore) {
+            if (hfpStatus() != 0 || !allowed()) return false
+            val reply = transact(27) { writeString(peer) }
+            try { reply.readInt() } finally { reply.recycle() }
+        } else {
+            if (readSocketStatus(2, 0) != 0 || connectedPhoneAddress(local) != peer || !allowed()) return false
+            readInt(28)
+        }
+        // Command return codes are not confirmation. The caller checks profile 0 again.
+        return true
+    }
 
     /** Creates one outbound profile-17 RFCOMM connection. */
     fun client(
@@ -334,7 +356,9 @@ class AnwBluetooth(
     private val closing = java.util.concurrent.atomic.AtomicBoolean()
     override fun close() {
         if (!closing.compareAndSet(false, true)) return
-        cleaning.incrementAndGet()
+        // A profile query has no global SocketDeinit to serialize with a new dial.
+        val closingSocket = !profileOnly
+        if (closingSocket) cleaning.incrementAndGet()
         enqueue {
             try {
                 endpoints.toMap().forEach { (_, endpoint) -> endpoint.hostClose() }
@@ -348,7 +372,7 @@ class AnwBluetooth(
             } finally {
                 if (bound) runCatching { appContext.unbindService(serviceConnection) }
                 binder = null
-                cleaning.decrementAndGet()
+                if (closingSocket) cleaning.decrementAndGet()
             }
         }
         io.shutdown()
@@ -362,6 +386,7 @@ class AnwBluetooth(
 
     @Suppress("UnspecifiedRegisterReceiverFlag")
     private fun ensureReady() {
+        check(!profileOnly) { "Profile binding cannot initialize shared Socket" }
         if (initialized) return
         if (cleaning.get() != 0) throw IOException("原厂蓝牙正在释放上次连接")
         for (index in pendingSlots.keys) {

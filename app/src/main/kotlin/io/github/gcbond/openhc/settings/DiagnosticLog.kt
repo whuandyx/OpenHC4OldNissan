@@ -87,6 +87,7 @@ object DiagnosticLog {
         if (enabled) recorder?.beginSession(label, attributes)
         updateVehicleCapture()
     }
+    fun audioProgress() { if (enabled) recorder?.audioProgress() }
     fun projecting() { if (enabled) recorder?.projecting(); projectionActive = true; updateVehicleCapture() }
     fun endSession(reason: String, abnormal: Boolean) {
         projectionActive = false; updateVehicleCapture()

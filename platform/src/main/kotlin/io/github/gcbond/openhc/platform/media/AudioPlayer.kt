@@ -126,6 +126,7 @@ class AudioPlayer(
 
     fun takeTimingReport(): String = timing?.report() ?: ""
 
+    private val pcmPool = if (format.encoding == Encoding.PCM_16) PcmBufferPool() else null
     private val queue = AudioJitterQueue(
         startFrames = tuning.startFrames(format.sampleRate),
         targetFrames = tuning.targetFrames(format.sampleRate),
@@ -193,8 +194,21 @@ class AudioPlayer(
     private var clippedSamplesSnapshot = 0L
     private val inputClock = AudioRateWindow()
     private val outputClock = AudioRateWindow(unsignedHead = true, minimumMillis = 250)
-    @Volatile var clockDiagnostic: String = "音频时钟尚未采样"
-        private set
+    @Volatile private var clockSnapshot: ClockSnapshot? = null
+    val clockDiagnostic: String get() = clockSnapshot?.describeClock() ?: "音频时钟尚未采样"
+
+    private class ClockSnapshot(
+        val clockMillis: Long, val received: AudioRateWindow.Sample?, val consumed: AudioRateWindow.Sample?,
+        val trackRate: Int, val requestedVolume: Float, val playing: Boolean, val concealedMillis: Long,
+    ) {
+        fun describeClock(): String {
+            fun describe(sample: AudioRateWindow.Sample?): String = sample?.let {
+                "${it.framesPerSecond}帧/s（窗口${it.millis}ms，距今${clockMillis - it.atMillis}ms）"
+            } ?: "未知"
+            return "接收${describe(received)}，音轨消费${describe(consumed)}，目标${trackRate}Hz，" +
+                "音量$requestedVolume，播放中=$playing，短断供补静音${concealedMillis}ms"
+        }
+    }
 
     /** 送进解码器、解出来的帧数：差值就是还在解码器里的。 */
     private var decoderInFrames = 0L
@@ -288,7 +302,7 @@ class AudioPlayer(
     fun queuePcm(data: ByteArray, offset: Int, length: Int, bigEndian: Boolean) {
         check(format.encoding == Encoding.PCM_16) { "这个播放器不是 PCM 的" }
         if (closed || dead) return
-        val copy = PcmBytes.copyLittleEndian(data, offset, length, format.frameBytes, bigEndian)
+        val copy = PcmBytes.copyLittleEndian(data, offset, length, format.frameBytes, bigEndian, pcmPool)
         if (copy.isEmpty()) return
         inputFrameCounter.addAndGet((copy.size / format.frameBytes).toLong())
         lastInputAtMillis = SystemClock.elapsedRealtime()
@@ -349,7 +363,10 @@ class AudioPlayer(
             while (!closed && !dead) {
                 val chunk = queue.take(POLL_MILLIS)
                 val started = if (timing != null) SystemClock.elapsedRealtime() else 0L
-                if (timing != null && playing) timing.observeQueue(queuedMillis)
+                if (timing != null && playing) {
+                    val frames = if (chunk == null) queue.bufferedFrames else queue.remainingAfterTake
+                    timing.observeQueue(frames * 1000 / format.sampleRate)
+                }
                 applyVolume(false)
                 reportDrops()
                 if (chunk == null) {
@@ -360,7 +377,10 @@ class AudioPlayer(
                     // AAC 输出可能还含上一输入帧，不能把压缩块边界当作 PCM 输出边界。
                     if (chunk.discontinuity && format.encoding == Encoding.PCM_16) smoother?.bridge()
                     when (format.encoding) {
-                        Encoding.PCM_16 -> writePcm(chunk.data, 0, chunk.data.size)
+                        Encoding.PCM_16 -> {
+                            writePcm(chunk.data, 0, chunk.data.size)
+                            pcmPool?.recycle(chunk.data)
+                        }
                         Encoding.AAC -> decode(chunk.data)
                     }
                 }
@@ -455,11 +475,8 @@ class AudioPlayer(
         val clockMillis = now / 1_000_000
         val received = inputClock.observe(clockMillis, inputFrameCounter.get())
         val consumed = if (playing) outputClock.observe(clockMillis, head) else null
-        fun describe(sample: AudioRateWindow.Sample?): String = sample?.let {
-            "${it.framesPerSecond}帧/s（窗口${it.millis}ms，距今${clockMillis - it.atMillis}ms）"
-        } ?: "未知"
-        clockDiagnostic = "接收${describe(received)}，音轨消费${describe(consumed)}，目标${trackRate}Hz，" +
-            "音量$requestedVolume，播放中=$playing，短断供补静音${concealedFrames * 1000 / trackRate}ms"
+        clockSnapshot = ClockSnapshot(clockMillis, received, consumed, trackRate, requestedVolume, playing,
+            concealedFrames * 1000 / trackRate)
         // AudioTimestamp / getTimestamp 是 API 19 才有；4.1 上拿不到，硬件那一段记为未知。
         val stamp = if (playing) io.github.gcbond.openhc.platform.compat.PlatformCompat.timestamp(t) else null
         latency = AudioLatency.estimate(
@@ -491,7 +508,7 @@ class AudioPlayer(
             return
         }
         val beginning = !playing
-        val buffered = (queue.bufferedFrames + length / trackFrameBytes) * 1000 / trackRate
+        val buffered = if (beginning) (queue.bufferedFrames + length / trackFrameBytes) * 1000 / trackRate else 0L
         if (!playing) {
             smoother?.reset()
             t.play()

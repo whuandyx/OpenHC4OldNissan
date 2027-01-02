@@ -250,6 +250,8 @@ internal class FakeDmsdp(private val calls: MutableList<String>) : DmsdpLayer {
         return emptyList()
     }
 
+    override fun sendVoiceButton() = listOf(DmsdpAction.Send(DmsdpChannel.CONTROL, "voice".bytes()))
+
     override fun sendAudioFocus(change: CarAudioFocus): List<DmsdpOutput> {
         calls += "dmsdp.sendAudioFocus(${change.type})"
         return listOf(DmsdpAction.Send(DmsdpChannel.CONTROL, "focus:${change.type}".bytes()))

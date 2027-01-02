@@ -9,7 +9,7 @@ import java.io.*;
 import java.util.regex.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** 只读 NTDA3 原厂日志中的两个方向盘键；连接断开时关闭本次 logcat 子进程。 */
+/** 只读 NTDA3 原厂日志中的切歌键和经语音适配器确认的短按；连接断开时关闭本次 logcat 子进程。 */
 public final class RootNissanKeys {
     private static final String GATE_TAG = "OpenHC-KeyGate";
     private static final Pattern EVENT = Pattern.compile("^\\S+\\s+\\S+\\s+(\\d+)\\s+\\d+\\s+I\\s+NTDA 180411:\\s+HmiManager inputEventEx keyCode (26|27) action ([1-4])\\s*$");
@@ -19,7 +19,7 @@ public final class RootNissanKeys {
         if (!match.matches() || Integer.parseInt(match.group(1)) != core) return null;
         return new int[] {Integer.parseInt(match.group(2)), Integer.parseInt(match.group(3))};
     }
-    private static int corePid() throws IOException {
+    private static int processPid(String process, String expectedUid) throws IOException {
         File[] processes = new File("/proc").listFiles();
         if (processes != null) for (File dir : processes) {
             if (!dir.getName().matches("[0-9]+")) continue;
@@ -27,15 +27,15 @@ public final class RootNissanKeys {
                 byte[] name = new byte[128];
                 int length;
                 try (FileInputStream in = new FileInputStream(new File(dir, "cmdline"))) { length = in.read(name); }
-                if (length < 1 || !new String(name, 0, length, "UTF-8").split("\u0000", 2)[0].equals("com.hsae.core")) continue;
+                if (length < 1 || !new String(name, 0, length, "UTF-8").split("\u0000", 2)[0].equals(process)) continue;
                 try (BufferedReader in = new BufferedReader(new FileReader(new File(dir, "status")))) {
                     String line;
-                    while ((line = in.readLine()) != null) if (line.startsWith("Uid:") && line.trim().split("\\s+")[1].equals("1000"))
+                    while ((line = in.readLine()) != null) if (line.startsWith("Uid:") && line.trim().split("\\s+")[1].equals(expectedUid))
                         return Integer.parseInt(dir.getName());
                 }
             } catch (Exception ignored) { }
         }
-        throw new IOException("HSAE system core not found");
+        return -1;
     }
 
     public static void main(String[] args) {
@@ -48,24 +48,27 @@ public final class RootNissanKeys {
             if (Process.myUid() != 0 || Build.VERSION.SDK_INT < 16 || Build.VERSION.SDK_INT > 20 ||
                     !"HSAE".equalsIgnoreCase(Build.MANUFACTURER) || !Build.DISPLAY.startsWith("NTDA3"))
                 throw new IOException("unsupported system");
-            if (args.length != 2 || !args[0].matches("openhc-keys-[a-f0-9]{32}")) throw new IOException("invalid arguments");
+            if ((args.length != 2 && args.length != 3) || !args[0].matches("openhc-keys-[a-f0-9]{32}")) throw new IOException("invalid arguments");
             final String marker = args[0];
             final int uid = Integer.parseInt(args[1]);
             if (uid < 10000) throw new IOException("invalid app uid");
-            final int core = corePid();
+            final int core = processPid("com.hsae.core", "1000");
+            if (core < 1) throw new IOException("HSAE system core not found");
+            final String voiceUid = args.length == 3 ? args[2] : "-1";
             socket.connect(new LocalSocketAddress(marker, LocalSocketAddress.Namespace.ABSTRACT));
             if (socket.getPeerCredentials().getUid() != uid) throw new IOException("unexpected socket peer");
             socket.setSoTimeout(250);
             final PrintWriter output = new PrintWriter(socket.getOutputStream(), true);
             // Android 4 会按空格拆分过滤规则，不能直接过滤含空格的 "NTDA 180411" 标签。
-            // 只读 main 的 INFO 以上，随后在本辅助进程中严格筛选系统 PID、标签和两个键码。
-            child = new ProcessBuilder("/system/bin/logcat", "-b", "main", "-v", "threadtime", "*:I")
+            // 仅为原厂语音标签增加 DEBUG。电话键原始事件不出辅助进程。
+            child = new ProcessBuilder("/system/bin/logcat", "-b", "main", "-v", "threadtime", "*:I", "VoiceAdapter_log:D")
                     .redirectErrorStream(true).start();
             final java.lang.Process ownedChild = child;
             reader = new Thread(new Runnable() {
                 public void run() {
                     boolean live = false;
                     boolean coreSeen = false;
+                    NissanVoiceGate voice = new NissanVoiceGate(core);
                     Pattern coreLine = Pattern.compile("^\\S+\\s+\\S+\\s+" + core + "\\s+\\d+\\s+I\\s+NTDA 180411:.*$");
                     try (BufferedReader input = new BufferedReader(new InputStreamReader(ownedChild.getInputStream(), "UTF-8"))) {
                         String line;
@@ -82,6 +85,15 @@ public final class RootNissanKeys {
                             if (!coreSeen && coreLine.matcher(line).matches()) {
                                 coreSeen = true;
                                 output.println("CORE_READY");
+                            }
+                            if (line.contains("inputEventEx keyCode 32 ") || line.contains("VoiceAdapter_log: startVR")) {
+                                int adapter = -1;
+                                if (line.contains("VoiceAdapter_log: startVR") && !voiceUid.equals("-1")) {
+                                    try { adapter = processPid("com.hsae.voice.adapter", voiceUid); }
+                                    catch (IOException ignored) { /* Voice unavailable, keep track controls. */ }
+                                }
+                                if (voice.accept(line, adapter)) output.println("VOICE");
+                                continue;
                             }
                             int[] key = parseEvent(line, core);
                             if (key != null) output.println("KEY " + key[0] + " " + key[1]);

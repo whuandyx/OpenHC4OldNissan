@@ -131,8 +131,7 @@ class UsbSocketRunner(
     private sealed class Resource(val id: Int) {
         /** 一条已建立的 TCP 连接（服务端 accept 的或主动 connect 的）。 */
         class Tcp(id: Int, val tuple: TcpTuple, val channel: SessionChannel) : Resource(id) {
-            var receivedBytes = 0L
-            var lastReceivedAt = 0L
+            var receivedData = false
             var videoComplete: ((Exception?) -> List<SessionOutput>)? = null
             val progressPending = AtomicBoolean(false)
             /** 协议栈暂时没有发送缓冲空间时，按 SessionAction.Write 顺序保留的尾部。 */
@@ -542,7 +541,6 @@ class UsbSocketRunner(
             var reportedAt = System.nanoTime()
             var maxQueueWait = 0L
             var maxWork = 0L
-            var audioReportedAt = reportedAt
             while (!session.isEnded && running.get()) {
                 // A video completion/error/EOF callback is independent of later raw frames and
                 // must be able to break the OUT-backpressure cycle. It is still executed here,
@@ -610,19 +608,6 @@ class UsbSocketRunner(
                     reportedAt = finishedAt
                     maxQueueWait = 0
                     maxWork = 0
-                }
-                if (finishedAt - audioReportedAt >= 5_000_000_000L) {
-                    videoWorker?.let { options.log(it.diagnostic()) }
-                    val audio = synchronized(lock) {
-                        resources.values.filterIsInstance<Resource.Tcp>().filter { it.channel == SessionChannel.AUDIO }
-                    }
-                    for (resource in audio) {
-                        val connection = stack.connectionByTuple(resource.tuple) ?: continue
-                        val idle = if (resource.lastReceivedAt == 0L) -1L else now() - resource.lastReceivedAt
-                        options.log("音频 TCP 接收：累计 ${resource.receivedBytes} 字节，距上次数据 ${idle}ms，" +
-                            "状态 ${connection.state}，重组缓存 ${connection.bufferedForWindow()} 字节")
-                    }
-                    audioReportedAt = finishedAt
                 }
             }
         } catch (t: Throwable) {
@@ -814,8 +799,12 @@ class UsbSocketRunner(
             while (true) {
                 val count = connection.read(buffer)
                 if (count <= 0) break
-                resource.receivedBytes += count
-                resource.lastReceivedAt = nowMillis
+                if (!resource.receivedData) {
+                    resource.receivedData = true
+                    if (resource.channel == SessionChannel.AUDIO || resource.channel == SessionChannel.VIDEO) {
+                        options.log("USB ${resource.channel} TCP 首次收到数据，$count 字节")
+                    }
+                }
                 // 只有真的读满整块时才复制：短读直接用 copyOf(count)，和以前行为一致。
                 val data = if (count == buffer.size) buffer.copyOf() else buffer.copyOf(count)
                 val work = if (resource.channel == SessionChannel.VIDEO) {

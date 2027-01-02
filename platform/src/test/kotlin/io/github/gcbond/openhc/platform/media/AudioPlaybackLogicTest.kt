@@ -13,6 +13,70 @@ import kotlin.test.assertTrue
 /** 播放器里不依赖安卓的部分：起播门槛、积压丢旧、欠载重攒、关闭；字节序转换；AAC 的两段配置。 */
 class AudioPlaybackLogicTest {
 
+    @Test fun consumerSnapshotSurvivesProducerBurstAndOverflow() {
+        val q = AudioJitterQueue(1, 2, 3)
+        q.offer(chunk(1), 1)
+        q.offer(chunk(2), 2)
+        assertEquals(1, q.take(0)?.frames)
+        assertEquals(2L, q.remainingAfterTake)
+        q.offer(chunk(3), 3)
+        assertEquals(2L, q.remainingAfterTake)
+        assertEquals(2L, q.droppedFrames)
+        assertTrue(assertNotNull(q.take(0)).discontinuity)
+        assertEquals(0L, q.remainingAfterTake)
+    }
+
+    @Test fun steadyPcmPlaybackReusesBuffersWithoutOverwritingQueuedAudio() {
+        val pool = PcmBufferPool()
+        val q = AudioJitterQueue(1, 256 * 75, 256 * 150)
+        val source = ByteArray(1024)
+        val arrays = java.util.IdentityHashMap<ByteArray, Boolean>()
+        repeat(10_000) { i ->
+            source.fill(i.toByte())
+            val copy = PcmBytes.copyLittleEndian(source, 0, source.size, 4, false, pool)
+            arrays[copy] = true
+            q.offer(copy, 256)
+            if (i >= 75) {
+                val out = assertNotNull(q.take(0)).data
+                assertTrue(out.all { it == (i - 75).toByte() })
+                pool.recycle(out)
+            }
+        }
+        assertEquals(76, arrays.size)
+        assertEquals(0L, q.droppedFrames)
+    }
+
+
+    @Test fun pcmReuseOnlyAfterWriteAndFullyOverwritesOldSamples() {
+        val pool = PcmBufferPool()
+        val source = byteArrayOf(99, 1, 2, 3, 4, 5)
+        val first = PcmBytes.copyLittleEndian(source, 1, 5, 4, true, pool)
+        val pending = PcmBytes.copyLittleEndian(source, 1, 4, 4, false, pool)
+        assertContentEquals(byteArrayOf(2, 1, 4, 3), first)
+        source.fill(7)
+        pool.recycle(first)
+        val next = PcmBytes.copyLittleEndian(source, 0, 4, 4, false, pool)
+        assertSame(first, next)
+        assertContentEquals(byteArrayOf(7, 7, 7, 7), next)
+        assertContentEquals(byteArrayOf(1, 2, 3, 4), pending)
+        assertNull(pool.take(4))
+    }
+
+    @Test fun pcmPoolBoundsAndSizeChanges() {
+        val pool = PcmBufferPool()
+        pool.recycle(ByteArray(8192))
+        assertNull(pool.take(8192))
+        pool.recycle(ByteArray(8))
+        assertNull(pool.take(4))
+        repeat(100) {
+            val batch = List(20) { ByteArray(1024) }
+            batch.forEach(pool::recycle)
+            repeat(16) { assertSame(batch[it], pool.take(1024)) }
+            assertNull(pool.take(1024))
+        }
+    }
+
+
     private fun chunk(frames: Int) = ByteArray(frames * 4)
 
     @Test

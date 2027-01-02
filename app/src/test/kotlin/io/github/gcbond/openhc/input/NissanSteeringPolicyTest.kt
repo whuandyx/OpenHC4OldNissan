@@ -14,6 +14,31 @@ class NissanSteeringPolicyTest {
         assertEquals(Command.NEXT, p.onKey(27, 1))
     }
 
+    @Test fun previousLongPressTogglesOnlyOnceEvenWhenPaused() {
+        for (focus in listOf(true, false)) {
+            val p = NissanSteeringPolicy()
+            assertNull(p.onKey(26, 4, focus))
+            repeat(5) { assertNull(p.onKey(26, 3, focus)) }
+            assertEquals(Command.PLAY_PAUSE, p.onKey(26, 2, focus))
+            assertNull(p.onKey(26, 1, focus))
+            p.onKey(26, 4, focus)
+            assertEquals(Command.PLAY_PAUSE, p.onKey(26, 2, focus))
+            p.onKey(26, 4, focus)
+            assertEquals(if (focus) Command.PREVIOUS else null, p.onKey(26, 1, focus))
+        }
+    }
+
+    @Test fun longDownWithShortReleaseIsNotPreviousAndDoesNotLeak() {
+        val p = NissanSteeringPolicy()
+        p.onKey(26, 4)
+        p.onKey(26, 3)
+        p.onKey(26, 4)
+        assertEquals(Command.PLAY_PAUSE, p.onKey(26, 1))
+        p.onKey(27, 4, false)
+        assertNull(p.onKey(27, 1, false))
+        assertNull(NissanSteeringPolicy().onKey(26, 2))
+    }
+
     @Test fun longPressAndRepeatedDownOnlySwitchOnceOnRelease() {
         val p = NissanSteeringPolicy()
         repeat(3) { assertNull(p.onKey(27, 4)) }

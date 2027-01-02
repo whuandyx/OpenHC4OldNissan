@@ -8,6 +8,45 @@ import kotlin.test.*
 class AnwSubnetTest {
     private val timeout = WirelessEndReason.Failed(WirelessStep.PHONE_JOIN, "timeout", phoneJoinTimeout = true)
 
+    @Test fun resetOncePerAttemptOnlyInRootMode() {
+        val reset = IdleLinkReset()
+        assertFalse(reset.claim(false, true))
+        assertFalse(reset.claim(true, false))
+        assertTrue(reset.claim(true, true))
+        assertFalse(reset.claim(true, true))
+        assertTrue(IdleLinkReset().claim(true, true))
+    }
+
+    @Test fun reuse47WithoutRootAndOnlySwitch43Once() {
+        val a = AnwSubnet.DEFAULT
+        val b = AnwSubnet.ALTERNATE
+        var calls = 0
+        val change = { calls++; true }
+        assertEquals(b, AnwSubnet.existing(b, true, change) { it == b })
+        assertEquals(a, AnwSubnet.existing(a, false, change) { it == a })
+        assertNull(AnwSubnet.existing(b, false, change) { true })
+        assertNull(AnwSubnet.existing("192.168.1.1", true, change) { true })
+        assertEquals(0, calls)
+        assertEquals(b, AnwSubnet.existing(a, true, change) { it == b })
+        assertEquals(1, calls)
+        assertNull(AnwSubnet.existing(a, true, { false }) { error("must not publish") })
+        assertNull(AnwSubnet.existing(a, true, change) { false })
+        assertNull(AnwSubnet.existing(b, true, change) { false })
+        assertEquals(2, calls)
+    }
+
+    @Test fun chooseGatewayForScanAndReconnect() {
+        assertTrue(AnwSubnetMode.parse(null).useAlternate(null, false))
+        assertTrue(AnwSubnetMode.parse(null).useAlternate(AnwSubnet.DEFAULT, false))
+        val auto = AnwSubnetMode.parse("AUTO")
+        assertFalse(auto.useAlternate(null, false))
+        assertTrue(auto.useAlternate(AnwSubnet.ALTERNATE, false))
+        assertTrue(auto.useAlternate(AnwSubnet.DEFAULT, true))
+        assertFalse(AnwSubnetMode.DEFAULT.useAlternate(AnwSubnet.ALTERNATE, true))
+        assertTrue(AnwSubnetMode.ALTERNATE.useAlternate(null, false))
+        assertFalse(AnwSubnetMode.parse("invalid").useAlternate("bad", false))
+    }
+
     @Test fun onlyDefaultWlanAp() {
         assertTrue(AnwSubnet.eligible("wlan0", "192.168.43.1"))
         assertFalse(AnwSubnet.eligible("usb1", "192.168.43.1"))

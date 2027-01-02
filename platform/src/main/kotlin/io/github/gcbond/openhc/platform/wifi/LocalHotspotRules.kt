@@ -118,6 +118,12 @@ class HotspotRequestMachine(
             else -> null
         }
 
+    /** 关闭旧热点占用的时间单独预算，同一轮重复轮询不会累加。 */
+    fun allowCleanup(id: Int, budget: Long) {
+        if (phase != Phase.REQUESTED || owner != id || answerOverdue) return
+        answerDeadline = maxOf(answerDeadline, requestedAt + minOf(staleRequestMillis, answerTimeoutMillis + budget))
+    }
+
     /** 连接 [id] 要热点。 */
     fun start(id: Int, now: Long): List<HotspotEffect> {
         val current = owner

@@ -91,6 +91,14 @@ class LocalHotspotOwner private constructor(context: Context) {
     // ---------------------------------------------------------------- 以下只在工作线程上访问
 
     private val machine = HotspotRequestMachine()
+    private var requestGeneration = 0L
+
+    private fun pendingRequest(generation: Long): Boolean {
+        if (generation != requestGeneration || machine.phase != HotspotRequestMachine.Phase.REQUESTED) return false
+        if (machine.owner != null || machine.held) return true
+        drive { machine.onRequestRejected(now()) }
+        return false
+    }
     private val runs = HashMap<Int, Run>()
 
     /** 已经停了、还在等收尾（让会话的最后几个包先发出去）的连接：id → 收尾任务。 */
@@ -114,6 +122,93 @@ class LocalHotspotOwner private constructor(context: Context) {
 
     /** 旧接口（安卓 8.0 以下）开热点时我们自己给的那份配置；新接口一直是 null。 */
     private val p350 = Build.VERSION.SDK_INT == 19 && Build.DISPLAY == "NTDA3_P350"
+    private var recoveredOwner: Int? = null
+
+    // 本车将 OpenHC- 保留给投屏热点，兼容旧版本跨重启遗留的配置。
+    private fun recoverLegacyAp(manager: WifiManager): Boolean {
+        val owner = machine.owner ?: return false
+        if (owner !in runs || recoveredOwner == owner) return false
+        val config = LegacyHotspot.currentConfiguration(manager) ?: return false
+        if (!P350Ownership.isReserved(config.SSID)) return false
+        val run = runs[owner] ?: return false
+        val gateway = run.gateway()
+        val ip = P350Ownership.reusable(config.SSID, config.preSharedKey,
+            config.allowedKeyManagement?.let { it.cardinality() == 1 && it.get(android.net.wifi.WifiConfiguration.KeyMgmt.WPA2_PSK) } == true,
+            snapshot()["wlan0"].orEmpty())
+        if (gateway == null || ip == null || manager.wifiState != WifiManager.WIFI_STATE_DISABLED) {
+            return closeOld(manager, owner, config)
+        }
+        val generation = requestGeneration
+        val started = now()
+        machine.allowCleanup(owner, P350Ownership.CLOSE_WAIT_MS + 8_000L)
+        note("尝试复用旧热点，wlan0=$ip")
+        Thread({
+            val result = runCatching {
+                gateway.prepareExisting(ip) { !run.cancelled() && matchesAp(manager, config) }
+            }.getOrNull()
+            handler.post {
+                if (!pendingRequest(generation)) return@post
+                if (machine.owner != owner || run.cancelled()) {
+                    if (machine.owner != owner) requestNow() else rejected("热点复用已取消")
+                    return@post
+                }
+                if (!matchesAp(manager, config)) {
+                    rejected("复用期间车机热点配置发生变化，保留当前热点")
+                    return@post
+                }
+                if (result == null || snapshot()["wlan0"] != setOf(result)) {
+                    note("旧热点网关核验失败，回退重建")
+                    if (!closeOld(manager, owner, config)) rejected("旧热点关闭请求失败")
+                    return@post
+                }
+                legacyConfig = config
+                reusedGateway = result
+                legacyInfo = ReservationInfo(config.SSID, config.preSharedKey, config.BSSID,
+                    HotspotSecurity.OK, LegacyHotspot.bandHint(config))
+                note("复用旧热点成功，网关=$result 耗时=${now() - started}ms")
+                drive { machine.onStarted(now()) }
+            }
+        }, "OpenHC-ReuseAP").start()
+        return true
+    }
+
+    private fun matchesAp(manager: WifiManager, config: android.net.wifi.WifiConfiguration): Boolean {
+        val current = LegacyHotspot.currentConfiguration(manager) ?: return false
+        return LegacyHotspot.state(manager) == WIFI_AP_STATE_ENABLED &&
+            current.SSID == config.SSID && current.preSharedKey == config.preSharedKey &&
+            current.allowedKeyManagement == config.allowedKeyManagement
+    }
+
+    private var reusedGateway: String? = null
+
+    private fun closeOld(manager: WifiManager, owner: Int, config: android.net.wifi.WifiConfiguration): Boolean {
+        if (!P350Ownership.isReserved(config.SSID) || !matchesAp(manager, config)) return false
+        recoveredOwner = owner
+        if (!runCatching { LegacyHotspot.enable(manager, null, false) }.getOrDefault(false)) return false
+        managedCloseAt = now()
+        note("已请求关闭 OpenHC- 前缀的旧热点")
+        val generation = requestGeneration
+        machine.allowCleanup(owner, P350Ownership.CLOSE_WAIT_MS)
+        val started = now()
+        val deadline = started + P350Ownership.CLOSE_WAIT_MS
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                if (!pendingRequest(generation)) return
+                val state = LegacyHotspot.state(manager)
+                val elapsed = now() - started
+                when {
+                    state == WIFI_AP_STATE_DISABLED -> {
+                        note("旧热点已关闭，耗时 ${elapsed}ms")
+                        requestNow()
+                    }
+                    now() >= deadline -> rejected("旧热点关闭超时，AP=$state 耗时 ${elapsed}ms，请手动关闭车机热点")
+                    else -> handler.postDelayed(this, LEGACY_POLL_MS)
+                }
+            }
+        }, LEGACY_POLL_MS)
+        return true
+    }
+
     private val addressWaitMs = if (p350) 12_000L else ADDRESS_WAIT_MS
     private var previousAp: android.net.wifi.WifiConfiguration? = null
     private var legacyConfig: android.net.wifi.WifiConfiguration? = null
@@ -183,6 +278,8 @@ class LocalHotspotOwner private constructor(context: Context) {
     private inner class Run(val id: Int, private val events: LocalHotspotEvents, val log: (String) -> Unit) : LocalHotspotHandle {
         @Volatile
         private var stopped = false
+        fun cancelled() = stopped
+        fun gateway() = events as? P350Gateway
 
         // 以下只在工作线程上访问。
         private var stage = Stage.NEW
@@ -256,6 +353,7 @@ class LocalHotspotOwner private constructor(context: Context) {
                 handler.postDelayed(poll, ADDRESS_POLL_MS)
                 return
             }
+            if (p350) log("热点地址超时，AP=${wifi?.let { LegacyHotspot.state(it) }} wlan0地址数=${snapshot()["wlan0"].orEmpty().size}")
             fail("热点开好了，但 ${addressWaitMs / 1000} 秒内没在网卡上找到它的地址")
         }
 
@@ -292,6 +390,7 @@ class LocalHotspotOwner private constructor(context: Context) {
             if (read == null) return fail("读不到热点的配置")
             info = read
             stage = Stage.WAITING_ADDRESS
+            reusedGateway?.let { return ready("wlan0", it) }
             addressDeadline = now() + addressWaitMs
             pollAddress()
         }
@@ -315,7 +414,7 @@ class LocalHotspotOwner private constructor(context: Context) {
     private fun drive(step: () -> List<HotspotEffect>) {
         for (effect in step()) {
             when (effect) {
-                HotspotEffect.Request -> requestNow()
+                HotspotEffect.Request -> { requestGeneration++; requestNow() }
                 HotspotEffect.Release -> releaseNow()
                 is HotspotEffect.Started -> {
                     if (LegacyHotspot.isLegacy(Build.VERSION.SDK_INT)) {
@@ -420,11 +519,31 @@ class LocalHotspotOwner private constructor(context: Context) {
      * 所以这里的 NewApi 告警是误报，用 [SuppressLint] 说明清楚。
      */
     @SuppressLint("NewApi")
-    private fun requestNow() {
+    private fun requestNow(waitUntil: Long = 0L) {
         lastFailure = null
         val manager = wifi ?: return rejected("拿不到系统的 WiFi 服务")
-        if (p350 && (previousAp != null || LegacyHotspot.state(manager) != WIFI_AP_STATE_DISABLED)) {
-            return rejected("车机热点正在使用或恢复中")
+        if (p350) {
+            val state = LegacyHotspot.state(manager)
+            val station = runCatching { manager.wifiState }.getOrDefault(WifiManager.WIFI_STATE_UNKNOWN)
+            val restoring = previousAp != null
+            val detail = "AP=$state STA=$station restoring=$restoring uptimeMs=${android.os.SystemClock.elapsedRealtime()}"
+            if (P350Ownership.needsWait(state, station, restoring)) {
+                val closing = state == 10
+                if (closing) machine.owner?.let { machine.allowCleanup(it, P350Ownership.CLOSE_WAIT_MS) }
+                val budget = if (closing) P350Ownership.CLOSE_WAIT_MS else 4000L
+                val deadline = if (waitUntil == 0L) now() + budget else waitUntil
+                if (waitUntil == 0L) note("等待车机无线服务稳定 $detail")
+                if (now() >= deadline) return rejected("车机无线服务未就绪 $detail")
+                val generation = requestGeneration
+                handler.postDelayed({
+                    if (pendingRequest(generation)) requestNow(deadline)
+                }, LEGACY_POLL_MS)
+                return
+            }
+            note("申请热点前 $detail")
+            if (state == WIFI_AP_STATE_ENABLED && recoverLegacyAp(manager)) return
+            if (state != WIFI_AP_STATE_DISABLED) return rejected("请先关闭车机系统热点，再选择手机回连")
+            if (station == WifiManager.WIFI_STATE_DISABLED && prepareIdleLink(manager)) return
         }
         before = snapshot()
         infoWatcher?.reset()
@@ -590,10 +709,47 @@ class LocalHotspotOwner private constructor(context: Context) {
         }
     }
 
+    private var managedCloseAt: Long? = null
+
+    private fun idleLink(manager: WifiManager, closedAt: Long): Boolean = try {
+        val link = java.net.NetworkInterface.getByName("wlan0")
+        link != null && P350Ownership.staleLink(now() - closedAt, LegacyHotspot.state(manager),
+            manager.wifiState, link.isUp, link.inetAddresses.toList().any {
+                it is java.net.Inet4Address || !it.isLinkLocalAddress
+            })
+    } catch (_: Exception) { false }
+
+    private fun prepareIdleLink(manager: WifiManager): Boolean {
+        val closedAt = managedCloseAt ?: return false
+        val owner = machine.owner ?: return false
+        val run = runs[owner] ?: return false
+        val gateway = run.gateway() ?: return false
+        managedCloseAt = null
+        if (run.cancelled() || !idleLink(manager, closedAt)) return false
+        val generation = requestGeneration
+        machine.allowCleanup(owner, 4_000L)
+        note("上次热点关闭后 wlan0 仍 UP 且无地址，检查共享状态")
+        Thread({
+            val reset = runCatching {
+                gateway.resetIdleLink { !run.cancelled() && idleLink(manager, closedAt) }
+            }.getOrDefault(false)
+            handler.postDelayed({
+                if (!pendingRequest(generation)) return@postDelayed
+                if (machine.owner == owner && run.cancelled()) {
+                    rejected("热点准备已取消")
+                } else {
+                    note(if (reset) "已关闭残留 wlan0，重新申请系统热点" else "未重置 wlan0，按系统流程申请热点")
+                    requestNow()
+                }
+            }, if (reset) 500L else 0L)
+        }, "OpenHC-IdleLink").start()
+        return true
+    }
+
     private fun releaseLegacy() {
         val manager = wifi ?: return
         try {
-            LegacyHotspot.enable(manager, null, false)
+            if (LegacyHotspot.enable(manager, null, false) && p350) managedCloseAt = now()
         } catch (e: RuntimeException) {
             // 关不掉也无妨：系统在本进程退出时会收回。
         }
@@ -651,6 +807,11 @@ class LocalHotspotOwner private constructor(context: Context) {
             val ours = legacyConfig
             legacyConfig = null
             if (p350) {
+                if (reusedGateway != null) {
+                    reusedGateway = null
+                    if (ours != null && wifi != null && matchesAp(wifi, ours)) releaseLegacy()
+                    return
+                }
                 val previous = previousAp ?: return
                 if (ours == null) return
                 releaseLegacy()

@@ -38,7 +38,11 @@ class AudioJitterQueue(
     private var buffered = 0L
     private var releasing = false
     private var closed = false
-    private var dropped = 0L
+    @Volatile private var dropped = 0L
+
+    // Single consumer only. Sample at dequeue, before another producer burst can hide the low point.
+    internal var remainingAfterTake = 0L
+        private set
     private var starved = 0
     private var trimmed = 0L
     private var trims = 0
@@ -66,7 +70,7 @@ class AudioJitterQueue(
     val isReleasing: Boolean get() = lock.withLock { releasing }
 
     /** 因为积压丢掉的帧数（累计）。 */
-    val droppedFrames: Long get() = lock.withLock { dropped }
+    val droppedFrames: Long get() = dropped
 
     /** 放空、重新攒数据的次数（累计）。 */
     val starvations: Int get() = lock.withLock { starved }
@@ -131,6 +135,7 @@ class AudioJitterQueue(
                     val next = if (discontinuityPending) Chunk(chunk.data, chunk.frames, discontinuity = true) else chunk
                     discontinuityPending = false
                     trimIfStuckHigh()
+                    remainingAfterTake = buffered
                     return next
                 }
                 if (waitNanos <= 0) return null
@@ -219,10 +224,16 @@ object PcmBytes {
      * 按需把大端的 16 位采样换成小端（AudioTrack 要小端）。不足一帧返回空数组。
      */
     fun copyLittleEndian(data: ByteArray, offset: Int, length: Int, frameBytes: Int, bigEndian: Boolean): ByteArray {
+        return copyLittleEndian(data, offset, length, frameBytes, bigEndian, null)
+    }
+
+    internal fun copyLittleEndian(
+        data: ByteArray, offset: Int, length: Int, frameBytes: Int, bigEndian: Boolean, pool: PcmBufferPool?,
+    ): ByteArray {
         require(offset >= 0 && length >= 0 && offset <= data.size - length) { "范围非法" }
         require(frameBytes > 0 && frameBytes % 2 == 0) { "帧长必须是正的偶数" }
         val usable = length - length % frameBytes
-        val copy = ByteArray(usable)
+        val copy = pool?.take(usable) ?: ByteArray(usable)
         if (!bigEndian) {
             System.arraycopy(data, offset, copy, 0, usable)
             return copy
@@ -234,5 +245,26 @@ object PcmBytes {
             i += 2
         }
         return copy
+    }
+}
+
+/** Per player, one producer and one playback thread. A missed reuse never waits for playback. */
+internal class PcmBufferPool {
+    private val slots = java.util.concurrent.atomic.AtomicReferenceArray<ByteArray>(16)
+    @Volatile private var read = 0
+    private var write = 0
+
+    fun take(size: Int): ByteArray? {
+        val index = read
+        val data = slots.getAndSet(index, null) ?: return null
+        read = (index + 1) % slots.length()
+        return data.takeIf { it.size == size }
+    }
+
+    /** Only after all synchronous writes have returned. Never recycle a queued chunk. */
+    fun recycle(data: ByteArray) {
+        if (data.size !in 1..4096 || slots.get(write) != null) return
+        slots.set(write, data)
+        write = (write + 1) % slots.length()
     }
 }

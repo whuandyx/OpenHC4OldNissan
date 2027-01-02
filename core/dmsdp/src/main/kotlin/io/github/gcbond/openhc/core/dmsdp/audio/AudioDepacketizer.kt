@@ -429,7 +429,7 @@ internal class AudioDepacketizer(
         }
     }
 
-    /** 去头之前：规则只记一次；头部原样记下前几包和之后每 [HEADER_SAMPLE_EVERY] 包抽一包，用来核对各字段怎么变。 */
+    /** 去头之前：规则只记一次；只记录开头几包，稳定播放时不再抽样。 */
     private fun onPcmHeader(payload: ByteArray, from: Int) {
         pcmHeadersStripped++
         if (pcmHeadersStripped == 1L) {
@@ -437,7 +437,7 @@ internal class AudioDepacketizer(
             note("PCM 载荷前有 12 字节头（第 10～11 字节按大端是其后的数据长度，包尾可能多几个字节），去掉头再放、只放声明的长度；对不上的包原样放")
         }
         val index = packets + 1
-        if (pcmHeadersStripped <= HEADER_SAMPLES || index % HEADER_SAMPLE_EVERY == 0L) {
+        if (pcmHeadersStripped <= HEADER_SAMPLES) {
             note("PCM 头（第 $index 包，序号 ${rtp.sequence}）：${payload.copyOfRange(from, from + PayloadHeader.SIZE).toHex()}")
         }
     }
@@ -588,9 +588,8 @@ internal class AudioDepacketizer(
         const val HEAD_BYTES = 32
         private const val MAX_NOTES = 20
 
-        /** 头部原样记前几包，之后每这么多包抽一包。 */
+        /** 头部只记前几包。 */
         private const val HEADER_SAMPLES = 3
-        private const val HEADER_SAMPLE_EVERY = 500L
         private const val INITIAL_BUFFER = 16 * 1024
         private const val INITIAL_SCRATCH = 8 * 1024
 

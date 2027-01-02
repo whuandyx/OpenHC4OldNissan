@@ -152,8 +152,7 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
         }
         inFlight.incrementAndGet()
         target(bytes) { inFlight.decrementAndGet() }
-        val count = sent.incrementAndGet()
-        if (count % STATS_EVERY == 0L) AppLog.i(TAG, "[$attemptId] 已交出 $count 块麦克风声音（丢 ${dropped.get()}）")
+        sent.incrementAndGet()
     }
 
     private companion object {
@@ -163,8 +162,6 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
         const val MAX_IN_FLIGHT = 25
         const val DROP_LOG_EVERY = 50L
 
-        /** 每这么多块记一行统计（PCM 约 10 秒）。 */
-        const val STATS_EVERY = 500L
         const val CLOSE_WAIT_MILLIS = 2_000L
     }
 }

@@ -585,7 +585,9 @@ class ConnectionController(context: Context) {
         @Volatile var authMode: AuthMode? = null
 
         /** 车机媒体键的去处（[MediaKeys]）：按键在主线程上转进来，投到协议线程上发给手机。 */
-        val keys = MediaKeys.Target("有线 #$id") { key ->
+        val keys = MediaKeys.Target("有线 #$id", voice = {
+            if (!tearingDown) post { if (tearingDown) emptyList() else MediaKeys.voiceNow(session::sendVoiceButton) }
+        }) { key ->
             if (!tearingDown) post { MediaKeys.sendNow("有线 #$id", key, session::sendInput) }
         }
 

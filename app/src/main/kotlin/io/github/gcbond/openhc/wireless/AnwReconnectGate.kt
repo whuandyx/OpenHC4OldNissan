@@ -7,6 +7,10 @@ internal class AnwReconnectGate {
 
     fun connected(address: String) { handled = address }
 
+    // ANW 28 is a temporary routing change, not a new ignition cycle.
+    fun isManagedDisconnect(address: String?, switching: Boolean) =
+        address == null && switching && handled != null
+
     fun stop() { stopped = true }
 
     fun observe(address: String?, known: Boolean, enabled: Boolean, busy: Boolean): Boolean {

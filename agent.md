@@ -146,7 +146,7 @@ audio6 已通过 262 项应用测试、381 项平台测试及非调试构建，�
 
 对 OpenHC 的借鉴方向：保留硬件解码到 Surface 的路径，先以固定 30fps 验证，再评估同比例低分辨率档；音频将接收、排队和写入耗时分开统计，保持队列有界，检查欠载重启与丢块是否造成波形不连续。适量增加缓冲、淡入淡出或平滑削峰只能作为待验证方案，需要量化爆音和延迟，不能直接照搬亿连队列策略。当前未修改解码／播放代码。
 
-### 方向盘扩展暂缓
+### 方向盘扩展历史记录（已由 vehicle25 的实车结论更新）
 
 方向盘扩展功能暂不实施。保留已验证的上一首、下一首行为。下列候选项仅作后续开发记录，未经用户再次明确要求，不修改映射、不增加长按功能、不据此构建或安装新包。
 
@@ -366,3 +366,22 @@ vehicle14 冷启动优化仅限本地。应用 353 项、平台 410 项测试通
 - 全部 core、platform release、app NissanRelease 共 1383 项单测通过（新增 5 项，含本机浏览器重定向回传及监听关闭）。assembleNissanRelease 和 lintNissanRelease 通过，Lint 0 错误、106 警告。未包含私有连接参数。
 - QEMU P290 快照分别安装普通包与独立包名检测版，测试程序点击设置 → 诊断 → 开始检测，读到标准适配器不可用、AnwSdkService SDK 1.33.20180927T.41、蓝牙正在开启、SPP/Socket 未初始化。旧热点接口及直连服务存在，模拟器未发现无线网卡。
 - 仍需在 P350 验证厂商版本、手机回传与诊断包导出。不应从服务绑定结果推断自定义 RFCOMM、热点启动或 Wi-Fi Direct 建组可用。实车签名与身份文件未核实，测试用独立包名避免覆盖。
+vehicle17 本地完成诊断附件读取容错及 P350 热点切换等待。应用 355 项、平台 412 项单测通过，lintNissanRelease、assembleNissanRelease 通过。未安装，旧日志导出和冷启动回连仍需实车验证，见 docs/NISSAN_ANW.md。
+
+vehicle19 (336) 应用及平台单测、nissanRelease 构建通过，已核对身份与签名并覆盖安装。实车旧日志 226 个 Root 附件恢复应用属主，应用 UID 可读，界面导出 92 项，ZIP 校验通过且未跳过原始报错附件。开机旧热点关闭实测 5740ms，调整至 8 秒后尚未重启复测。安装后首次 Root 弹窗等待超时，自动重建热点未取到地址。手动回连 4.13 秒网络就绪，47 网关核验通过，9.70 秒 VideoStarted。保留当前投屏。
+
+vehicle20 (337) P350 旧热点复用与 Root 原地切换，仅本地构建。应用 370、平台 431 项测试通过，lintNissanRelease 与 assembleNissanRelease 通过。未安装。需对照实车 43 原地切换、47 直接复用及失败重建日志，见 docs/NISSAN_ANW.md。
+
+vehicle20 已覆盖安装并通过一次实车重启验证。旧热点 43 原地切至 47，复用 719 ms，自动回连至 VideoStarted 7.423 秒。用户主动结束投屏。详见 docs/NISSAN_ANW.md。
+
+vehicle21 (338) 本地增加 P350 无线接口残留恢复保护。应用 371、平台 432 项测试通过，lintNissanRelease 和 assembleNissanRelease 通过。实车 vehicle20 手动恢复成功，vehicle21 未安装，见 docs/NISSAN_ANW.md。
+
+vehicle22 (339) 本地完成 PCM 数组复用、队列统计锁与日志开销优化。应用 371、平台 436 项测试通过，lintNissanRelease、assembleNissanRelease 通过。未安装，实车连续性待验证，详见 docs/wireless-audio-stage1.md。
+
+vehicle23 (340) 本地精简音视频日志并重做手动回连弹窗。应用 372、平台 436、DMSDP 214 项测试通过，lintNissanRelease、assembleNissanRelease 通过，已核对私有身份文件。未安装，界面和回连待实车验证。见 docs/NISSAN_ANW.md 和 docs/wireless-audio-stage1.md。
+
+
+## vehicle25 (342) 方向盘与 HiCar 小艺 · 2027-01-02
+
+用户明确要求启用语音键和长按上一首播放／暂停。原厂 32 短按 + 原厂适配器 startVR 已实车验证，33 不转发；不能用 44 常量代替实测，也不能直接转接听键。保持讯飞助手禁用、原厂适配器启用。vehicle24 已确认长按上一首松开可暂停和恢复；单发 231 不能唤醒。vehicle25 通过设备控制通道发送 buttonPress 实车成功，用户确认小艺可听懂语音。方向盘需 Root 与按键协商成功。详见 docs/NISSAN_ANW.md。
+本地应用、平台、HiSight、会话及 DMSDP 共 1241 项测试通过，辅助程序主机检查 37 项通过，lintNissanRelease 和 assembleNissanRelease 通过。无线超时回归用例分开验证手机尚未提供地址和已收到连接信息后未连 TCP 两条路径，未改生产超时逻辑。

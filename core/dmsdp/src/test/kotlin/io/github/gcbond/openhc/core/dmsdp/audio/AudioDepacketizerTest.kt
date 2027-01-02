@@ -625,9 +625,9 @@ class AudioDepacketizerTest {
         assertEquals(1, recorder.notes.count { "头里声明 64 字节、实际数据 1024 字节" in it }, recorder.notes.toString())
     }
 
-    /** 头部每 500 包抽一包记下来；中途有包对不上规则时提示一次、原样放。 */
+    /** 仅在开头抽样头部；中途有包对不上规则时提示一次、原样放。 */
     @Test
-    fun pcmHeaderIsSampledEveryFiveHundredPackets() {
+    fun pcmHeaderIsSampledOnlyAtStart() {
         var bytes = ByteArray(0)
         for (i in 0 until 1001) {
             val data = AudioSynthetic.pcm(i * 256, frames = 256)
@@ -638,7 +638,7 @@ class AudioDepacketizerTest {
         val depacketizer = depacketizer(recorder)
         depacketizer.feed(bytes, 0, bytes.size)
         val headers = recorder.notes.filter { it.startsWith("PCM 头") }
-        assertEquals(listOf(1, 2, 3, 500, 1000), headers.map { it.substringAfter("第 ").substringBefore(" 包").toInt() })
+        assertEquals(listOf(1, 2, 3), headers.map { it.substringAfter("第 ").substringBefore(" 包").toInt() })
         assertEquals(1000, depacketizer.pcmHeadersStripped)
         assertEquals(1, depacketizer.pcmWithoutHeader)
         assertEquals(1, recorder.notes.count { "对不上 12 字节头" in it })

@@ -195,6 +195,9 @@ internal class SpeakerSession(
         if (message.action == PhoneAudioFocus.Action.REQUEST) check?.onFocusRequest(message.focusType, nowMillis)
     }
 
+    var assistantActive = false
+        private set
+
     /**
      * 设备消息 type 504（通话状态）/ 505（语音助手状态），module 1 或 4（见 [PhoneStateMessages]）：解析后交出，不回应。
      * 格式不对只记一条诊断。
@@ -210,6 +213,7 @@ internal class SpeakerSession(
             if (type == PhoneStateMessages.TYPE_CALL_STATE) {
                 AudioEvent.PhoneCallState(value, module)
             } else {
+                assistantActive = value != 0
                 AudioEvent.PhoneVoiceState(value, module)
             },
         )

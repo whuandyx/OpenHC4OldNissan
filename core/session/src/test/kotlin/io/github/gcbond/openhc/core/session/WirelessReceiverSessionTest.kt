@@ -646,16 +646,29 @@ class WirelessReceiverSessionTest {
     }
 
     @Test
+    fun missingPhoneMacDoesNotTriggerSubnetFallback() {
+        val d = Driver()
+        d.toWifiListening()
+        d.listening(SessionChannel.CONTROL, 40100)
+        d.tick(21_000)
+        val failure = assertIs<WirelessEndReason.Failed>(d.ended())
+        assertEquals(WirelessStep.PHONE_JOIN, failure.step)
+        assertEquals("手机未返回 WiFi 地址，尚未发送连接信息", failure.detail)
+        assertTrue(!failure.phoneJoinTimeout)
+    }
+
+    @Test
     fun phoneMustJoinInTime() {
         val d = Driver()
         d.toWifiListening()
         d.listening(SessionChannel.CONTROL, 40100)
+        d.btData(WirelessChannel.BLUETOOTH_CONTROL, "mac")
         assertEquals(21_000L, d.session.nextTickAtMillis)
         assertEquals(emptyList(), d.tick(20_999))
         assertEquals(
             listOf(
                 "close CONTROL", "close CONTROL.listener", "rfcomm-close BLUETOOTH_AUTH", "rfcomm-close BLUETOOTH_CONTROL",
-                "wifi-stop", "event Ended(手机加入 WiFi失败（手机没在时限内连上车机 WiFi 上的端口）)",
+                "wifi-stop", "event Ended(手机加入 WiFi失败（已发热点信息，未收到手机 TCP 连接）)",
             ),
             d.tick(21_000),
         )

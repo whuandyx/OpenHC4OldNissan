@@ -625,6 +625,12 @@ class WirelessReceiverSession internal constructor(
         return w.sendAudioFocus(change).map { WirelessOutput.Common(it) }
     }
 
+    fun sendVoiceButton(): List<WirelessOutput> {
+        if (ended) return emptyList()
+        val w = wired ?: return emptyList()
+        return w.sendVoiceButton().map { WirelessOutput.Common(it) }
+    }
+
     // ---------------- 蓝牙控制通道 ----------------
 
     private fun handleBluetooth(outputs: List<BluetoothOutput>, nowMillis: Long, out: Out) {

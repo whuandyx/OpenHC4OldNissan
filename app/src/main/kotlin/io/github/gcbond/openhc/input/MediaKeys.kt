@@ -1,6 +1,8 @@
 package io.github.gcbond.openhc.input
 
 import android.content.Context
+import android.media.AudioManager
+import io.github.gcbond.openhc.platform.media.CallVolumeGate
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -28,7 +30,7 @@ object MediaKeys {
     private const val TAG = "OpenHC-Keys"
 
     /** 一次连接：[label] 用于日志，[send] 把一个按键投到协议线程上发出（不阻塞，主线程上调用）。 */
-    class Target(val label: String, val send: (HiSightInput.Key) -> Unit) {
+    class Target(val label: String, val voice: () -> Unit, val send: (HiSightInput.Key) -> Unit) {
         internal var keysReady = false
         internal var mediaFocus = false
         internal var retired = false
@@ -172,12 +174,18 @@ object MediaKeys {
     private fun updateSession(why: String) {
         val current = target
         val want = current != null && current.keysReady && current.mediaFocus
-        if (want && nissan == null) {
+        // Voice must also work with music paused. Keep track switching gated by media focus.
+        val listen = current != null && current.keysReady && !current.retired
+        if (!want) {
+            nissanPolicy = NissanSteeringPolicy()
+            recentStandardKeys.clear()
+        }
+        if (listen && nissan == null) {
             appContext?.let { context ->
                 nissanPolicy = NissanSteeringPolicy()
-                nissan = NissanSteeringBridge.start(context, ::onNissanKey)
+                nissan = NissanSteeringBridge.start(context, ::onNissanKey, ::onNissanVoice)
             }
-        } else if (!want && nissan != null) {
+        } else if (!listen && nissan != null) {
             nissan?.close()
             nissan = null
             nissanPolicy = NissanSteeringPolicy()
@@ -206,11 +214,23 @@ object MediaKeys {
         }
     }
 
+    private fun onNissanVoice() {
+        val current = target ?: return
+        if (current.retired || !current.keysReady) return
+        val audio = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (CallVolumeGate.active() || audio.mode != AudioManager.MODE_NORMAL) {
+            DiagLog.i(TAG, "原厂语音短按：通话或音频模式占用，跳过")
+            return
+        }
+        DiagLog.i(TAG, "方向盘短按 32 已匹配原厂 startVR，向手机请求语音助手")
+        current.voice()
+    }
+
     private fun onNissanKey(code: Int, action: Int) {
         val current = target ?: return
-        if (current.retired || !current.keysReady || !current.mediaFocus) return
+        if (current.retired || !current.keysReady) return
         DiagLog.i(TAG, "日产方向盘原始事件：keyCode=$code action=$action")
-        val command = nissanPolicy.onKey(code, action) ?: return
+        val command = nissanPolicy.onKey(code, action, current.mediaFocus) ?: return
         val standardAt = recentStandardKeys[command.keyCode]
         if (standardAt != null && SystemClock.uptimeMillis() - standardAt < 750) {
             DiagLog.i(TAG, "日产方向盘事件已有标准媒体键转发，本次去重")
@@ -219,6 +239,14 @@ object MediaKeys {
         val result = forwarder.onCommand(command)
         DiagLog.i(TAG, "日产方向盘转发 ${MediaKeyForwarder.label(command.keyCode)}：${result.note}")
         deliver(result)
+    }
+
+    fun voiceNow(send: () -> List<SessionOutput>): List<SessionOutput> {
+        if (CallVolumeGate.active()) return emptyList()
+        val outputs = send()
+        val size = outputs.filterIsInstance<SessionAction.Write>().sumOf { it.bytes.size }
+        DiagLog.i(TAG, "HiCar 语音键 buttonPress，设备控制通道待写 $size 字节")
+        return outputs
     }
 
     private object SessionListener : MediaKeySession.Listener {

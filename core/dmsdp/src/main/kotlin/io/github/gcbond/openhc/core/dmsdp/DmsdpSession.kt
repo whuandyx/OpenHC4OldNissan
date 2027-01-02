@@ -356,6 +356,15 @@ class DmsdpSession(
         return out.list
     }
 
+    /** HiCar 车机侧语音唤醒 Data Type 2。只按手机 505 状态决定开始或停止。 */
+    fun sendVoiceButton(): List<DmsdpOutput> {
+        val target = speaker ?: return emptyList()
+        if (failed || closed || controlState != ControlState.ENCRYPTED) return emptyList()
+        val intent = if (target.assistantActive) "stopVoiceRecognize" else "startVoiceRecognize"
+        val payload = """{"frontEndInfo":{"wakeType":"buttonPress","intent":"$intent","voice":{"wakeWord":"","hotWord":"","vendorName":"","version":"","infoToVendorCloud":""},"centralControl":{"vendorName":"OpenHC","version":"1.0"},"car":{"manufacturer":"Nissan","date":"","brand":"Nissan","micNumber":"1","speakerNumber":"1"}}}"""
+        return sendDeviceData(MODULE_MANAGEMENT, 2, payload.toByteArray(Charsets.UTF_8))
+    }
+
     /**
      * 把车机这边的音频焦点变化告诉手机：设备消息 module 4，type 是 [CarAudioFocus.type]，数据是本机设备 ID（UTF-8）。
      * 没声明扬声器、控制连接不在加密状态、会话已经结束时什么都不发（返回空列表），不抛异常。

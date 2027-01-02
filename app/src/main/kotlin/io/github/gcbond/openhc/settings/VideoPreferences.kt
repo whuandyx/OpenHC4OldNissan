@@ -42,7 +42,7 @@ class VideoPreferences(context: Context) {
 
     /** 下一次连接的解码器选项。 */
     fun decoderOptions(): VideoDecoder.Options =
-        VideoDecoder.Options(framePacing = framePacing, decodeMode = decodeMode, backlogMode = backlogMode)
+        VideoDecoder.Options(statsLogEvery = 0, framePacing = framePacing, decodeMode = decodeMode, backlogMode = backlogMode)
 
     private companion object {
         const val FILE = "openhc-video"

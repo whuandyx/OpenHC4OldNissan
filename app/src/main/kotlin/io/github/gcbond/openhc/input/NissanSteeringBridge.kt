@@ -19,6 +19,7 @@ import java.util.UUID
 internal class NissanSteeringBridge private constructor(
     private val context: Context,
     private val onKey: (Int, Int) -> Unit,
+    private val onVoice: () -> Unit,
 ) : Closeable {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var closed = false
@@ -43,9 +44,12 @@ internal class NissanSteeringBridge private constructor(
             listener = LocalServerSocket(name)
             serverName = name
             if (closed) return
+            val voiceUid = try {
+                context.packageManager.getApplicationInfo("com.hsae.voice.adapter", 0).uid
+            } catch (_: android.content.pm.PackageManager.NameNotFoundException) { -1 }
             val command = "CLASSPATH=" + quote(helper.absolutePath) +
                 " exec /system/bin/app_process /system/bin io.github.gcbond.openhc.root.RootNissanKeys " +
-                quote(name) + " " + Process.myUid()
+                quote(name) + " " + Process.myUid() + " " + voiceUid
             val started = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
             child = started
             Thread({
@@ -81,9 +85,11 @@ internal class NissanSteeringBridge private constructor(
                     if (closed) break
                     if (line.matches(Regex("READY [0-9]+"))) {
                         ready = true
-                        DiagLog.i(TAG, "日产方向盘监听已就绪：仅接收 26/27，本次连接之前的按键已过滤")
+                        DiagLog.i(TAG, "日产方向盘监听已就绪：接收切歌和原厂确认的语音短按，本次连接之前的按键已过滤")
                     } else if (ready && line == "CORE_READY") {
                         DiagLog.i(TAG, "日产原厂按键日志输入流已核验")
+                    } else if (ready && line == "VOICE") {
+                        main.post { if (!closed) onVoice() }
                     } else if (ready) {
                         val fields = line.split(' ')
                         if (fields.size != 3 || fields[0] != "KEY") continue
@@ -139,11 +145,11 @@ internal class NissanSteeringBridge private constructor(
         private const val TAG = "OpenHC-Keys"
         private fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
 
-        fun start(context: Context, onKey: (Int, Int) -> Unit): NissanSteeringBridge? {
+        fun start(context: Context, onKey: (Int, Int) -> Unit, onVoice: () -> Unit): NissanSteeringBridge? {
             if (!BuildConfig.ROOT_USB_FALLBACK || Build.VERSION.SDK_INT !in 16..20 ||
                 !Build.MANUFACTURER.equals("HSAE", true) || !Build.DISPLAY.startsWith("NTDA3")
             ) return null
-            return NissanSteeringBridge(context.applicationContext, onKey).also { bridge ->
+            return NissanSteeringBridge(context.applicationContext, onKey, onVoice).also { bridge ->
                 DiagLog.i(TAG, "开始日产方向盘监听：root 只读原厂按键事件")
                 Thread({ bridge.run() }, "NissanSteering").also { bridge.worker = it }.apply { isDaemon = true; start() }
             }

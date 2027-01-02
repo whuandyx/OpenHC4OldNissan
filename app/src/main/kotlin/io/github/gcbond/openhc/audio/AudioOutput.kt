@@ -39,7 +39,7 @@ import java.util.EnumMap
  *   来电和通话中媒体在本地静音，挂断后恢复。
  * - 声明 PCM 时的判定（[AudioEvent.CodecVerdict]）按手机记进设置（[AudioPreferences.recordPcmVerdict]），
  *   「不出声」的手机下次连接改声明 AAC。
- * - 每一路每 [STATS_EVERY] 包记一行统计，带我们这边的延迟拆分。
+ * - 常规进度只更新诊断器内存，结束时每路汇总一次。
  */
 internal class AudioOutput(
     context: Context,
@@ -89,6 +89,8 @@ internal class AudioOutput(
     private var focus: AudioFocusController? = null
     private var closed = false
     private var muted = 0L
+    // Cache only immutable lookup values. Always consult streams and the release gate.
+    private var lastKey: StreamKey? = null
 
     /**
      * 视频是不是在播（决定音乐用厚缓冲还是薄缓冲）。
@@ -112,7 +114,7 @@ internal class AudioOutput(
         val gapTrace = AudioGapTrace()
         lateinit var player: AudioPlayer
         var packets = 0L
-        var pcmFrames = 0L
+        var lastProgressAt = -PROGRESS_MS
         @Volatile var fatalFailure: String? = null
         private var sounding = false
         private var finished = false
@@ -154,6 +156,13 @@ internal class AudioOutput(
                 sound(false)
             } finally {
                 player.close()
+            }
+            if (packets > 0 && DiagnosticLog.isEnabled()) {
+                DiagnosticLog.log(
+                    TAG,
+                    "[$attemptId] ${label()}结束汇总，已送进播放器 $packets 包，放空 ${player.starvations} 次，" +
+                        "突发超限丢 ${player.droppedMillis}ms，削峰丢 ${player.trimmedMillis}ms${player.takeTimingReport()}",
+                )
             }
             // close() 只发停止请求；资源仍由 AudioPlayer 自己的 owner thread 释放。
             // 替换、RESETUP 和格式切换把尚未完成的对象放进 release gate，由后续新包轮询 isReleased，
@@ -214,7 +223,7 @@ internal class AudioOutput(
         try {
             deliver(packet, stale)
         } finally {
-            for (stream in stale) {
+            if (stale.isNotEmpty()) for (stream in stale) {
                 finishStale(stream)
             }
         }
@@ -246,7 +255,7 @@ internal class AudioOutput(
                     DiagnosticLog.log(
                         TAG,
                         "[$attemptId] 数据连接已经在送声音，控制连接那一路是重复的，丢掉不放" +
-                            if (dup.isEmpty()) "（累计在统计里）" else "（关掉控制连接的 ${dup.size} 个播放器）",
+                            if (dup.isEmpty()) "（后续不重复记录）" else "（关掉控制连接的 ${dup.size} 个播放器）",
                     )
                 }
                 return
@@ -257,7 +266,6 @@ internal class AudioOutput(
                 DiagnosticLog.log(TAG, "[$attemptId] ${packet.route} $it")
             }
             target.recordArrival(now)
-            if (packet.codec == AudioCodec.PCM) stream.pcmFrames += packet.length / target.format.frameBytes
             when (packet.codec) {
                 AudioCodec.PCM -> target.queuePcm(
                     packet.data, packet.offset, packet.length, packet.byteOrder == PcmByteOrder.BIG_ENDIAN,
@@ -266,28 +274,9 @@ internal class AudioOutput(
             }
             stream.packets++
             publishPerformanceLocked()
-            if (stream.packets % STATS_EVERY == 0L) {
-                val underruns = target.trackUnderruns?.let { "，音轨欠载 $it 次" } ?: ""
-                val dup = if (supersededPackets > 0) "，控制连接重复丢 $supersededPackets 包" else ""
-                DiagnosticLog.log(
-                    TAG,
-                    "[$attemptId] ${stream.label()}已送进播放器 ${stream.packets} 包（静音 $muted$dup）；${target.latency ?: "延迟还没测到"}；" +
-                        "起播压回丢 ${target.startTrimmedMillis}ms，削峰丢 ${target.trimmedMillis}ms（${target.trimmedChunks} 块），" +
-                        "突发超限丢 ${target.droppedMillis}ms，放空 ${target.starvations} 次$underruns；${target.clockDiagnostic}；" +
-                        "源序号=${packet.sequence}，RTP时间戳=${packet.timestamp}，包长=${packet.length}B，累计PCM帧=${stream.pcmFrames}${target.takeTimingReport()}",
-                )
-                DiagLog.i(
-                    TAG,
-                    "[$attemptId] audio_progress lane=${stream.label()} format=${target.format} " +
-                        "input_frames=${target.inputFrames} queue_frames=${target.queuedFrames} " +
-                        "input_age_ms=${target.inputAgeMillis ?: "na"} " +
-                        "queue_ms=${target.queuedMillis} written_frames=${target.writtenFrames} " +
-                        "played_frames=${target.playedFrames} progress_age_ms=${target.progressAgeMillis ?: "na"} " +
-                        "write_age_ms=${target.writeAgeMillis ?: "na"} " +
-                        "playback_head_age_ms=${target.playbackHeadAgeMillis ?: "na"} " +
-                        "error=${target.lastError ?: "none"} pcm_peak=${target.pcmPeak ?: "na"} " +
-                        "clipped_samples=${target.clippedSamples}",
-                )
+            if (now - stream.lastProgressAt >= PROGRESS_MS) {
+                stream.lastProgressAt = now
+                DiagnosticLog.audioProgress()
             }
         }
     }
@@ -438,19 +427,24 @@ internal class AudioOutput(
      */
     private fun streamFor(packet: AudioPacket, stale: MutableList<Stream>): Stream? {
         val info = packet.stream
-        val key = StreamKey(info.dataSessionId, packet.lane, packet.route)
+        val key = lastKey?.takeIf {
+            it.dataSessionId == info.dataSessionId && it.lane == packet.lane && it.route == packet.route
+        } ?: StreamKey(info.dataSessionId, packet.lane, packet.route).also { lastKey = it }
         if (info.dataSessionId in unsupportedSessions) return null
         val encoding = encodingOf(packet.codec)
         if (encoding == AudioPlayer.Encoding.PCM_16 && info.bitsPerSample != 16) {
             return unsupported(info, "只支持 16 位 PCM，手机给的是 ${info.bitsPerSample} 位")
         }
-        val format = try {
+        val current = streams[key]
+        val format = current?.player?.format?.takeIf {
+            it.sampleRate == info.sampleRate && it.channels == info.channels && it.encoding == encoding
+        } ?: try {
             AudioPlayer.Format(info.sampleRate, info.channels, encoding)
         } catch (e: IllegalArgumentException) {
             return unsupported(info, e.message ?: "格式不支持")
         }
         val now = SystemClock.elapsedRealtime()
-        streams[key]?.let { existing ->
+        current?.let { existing ->
             val sameFormat = sameFormat(existing.player.format, format)
             if (existing.player.isDead || existing.fatalFailure != null) {
                 // 只在“已确认 fatal + 新有效包 + 格式仍一致”时走本地恢复。格式改变是
@@ -612,9 +606,7 @@ internal class AudioOutput(
     private companion object {
         const val TAG = "OpenHC-Audio"
 
-        /** 每一路每这么多包记一行统计（媒体 AAC 约 10 秒）。 */
-        const val STATS_EVERY = 500L
-
+        const val PROGRESS_MS = 5_000L
 
         /** 控制连接上的声音这么久之内收到过，就算还在放。 */
         private const val CONTROL_AUDIO_ACTIVE_MS = 1_500L

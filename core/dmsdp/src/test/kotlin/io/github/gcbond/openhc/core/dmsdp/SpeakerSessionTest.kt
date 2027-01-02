@@ -697,6 +697,23 @@ class SpeakerSessionTest {
     }
 
     /** 车机的焦点变化：module 4，type 是变化（-2 暂时失去），数据是本机设备 ID；加密前、没声明扬声器时不发。 */
+    @Test fun voiceButtonUsesPhoneStateAndManagementRecord() {
+        val session = speakerSession(audio = AudioRecorder())
+        fun verify(intent: String) {
+            val bytes = session.sendVoiceButton().sends(DmsdpChannel.CONTROL).single()
+            val record = phone.decrypt(bytes.copyOfRange(3, bytes.size))
+            assertContentEquals(hex("240000000100000002"), record.copyOf(9))
+            val body = String(record, 11, record.size - 11, Charsets.UTF_8)
+            assertTrue(body.contains(""""wakeType":"buttonPress""""), body)
+            assertTrue(body.contains(""""intent":"$intent""""), body)
+        }
+        verify("startVoiceRecognize")
+        session.feed(DmsdpChannel.CONTROL, phone.encryptedRecord(1, 505, """{"voiceState":1}""".toByteArray()), 0)
+        verify("stopVoiceRecognize")
+        session.feed(DmsdpChannel.CONTROL, phone.encryptedRecord(4, 505, """{"voiceState":0}""".toByteArray()), 1)
+        verify("startVoiceRecognize")
+    }
+
     @Test
     fun carFocusChangeGoesOutAsModuleFourRecord() {
         val audio = AudioRecorder()

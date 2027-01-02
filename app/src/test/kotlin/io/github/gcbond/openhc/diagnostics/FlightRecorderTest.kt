@@ -6,8 +6,48 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 import kotlin.test.*
 class FlightRecorderTest {
+    @Test fun silentHeartbeatPreservesIdleDetectionWithoutLogTraffic() {
+        val root = directory()
+        val now = java.util.concurrent.atomic.AtomicLong(1)
+        val captured = CountDownLatch(1)
+        FlightRecorder(root, emptyMap(), elapsed = now::get, collect = { captured.countDown() }).use { r ->
+            r.beginSession("projected", emptyMap())
+            r.projecting()
+            r.record("OpenHC-Audio", "手机音频焦点 要焦点")
+            val before = r.text()
+            repeat(5) {
+                now.addAndGet(5000)
+                r.audioProgress()
+                r.checkProgress()
+                assertEquals(before, r.text())
+            }
+            assertEquals(1L, captured.count)
+            now.addAndGet(15001)
+            r.checkProgress()
+            assertTrue(captured.await(3, TimeUnit.SECONDS))
+        }
+        root.deleteRecursively()
+    }
+
     private fun directory() = Files.createTempDirectory("openhc-flight-test-").toFile()
     private fun contents(zip: File): Map<String, String> = ZipFile(zip).use { z -> z.entries().asSequence().associate { it.name to z.getInputStream(it).bufferedReader().use { r -> r.readText() } } }
+    @Test fun unreadableLegacyRootSnapshotDoesNotBlockExport() {
+        val root = directory()
+        FlightRecorder(root, emptyMap(), openIncident = {
+            if (it.name == "root-usb.properties") throw java.io.FileNotFoundException("EACCES")
+            it.inputStream()
+        }).use { r ->
+            r.beginSession("waiting", emptyMap())
+            r.record("wifi", "startup"); r.flush()
+            val folder = File(r.currentFile!!.parentFile, "incident-123").apply { mkdirs() }
+            for (name in listOf("capture.complete", "root-usb.properties", "app-test.txt")) File(folder, name).writeText("test")
+            val files = contents(r.exportZip(File(root, "bundle.zip")))
+            assertTrue(files.getValue("bundle.properties").contains("incident-123/root-usb.properties"))
+            assertFalse(files.keys.any { it.endsWith("root-usb.properties") })
+            assertTrue(files.keys.any { it.endsWith("app-test.txt") })
+            assertTrue(files.values.any { it.contains("startup") })
+        }
+    }
     @Test fun projectionSurvivesWaitingAndRestartWithoutSecrets() {
         val root = directory()
         FlightRecorder(root, mapOf("appVersion" to "test", "privateKey" to "never")).use { r ->

@@ -48,6 +48,7 @@ import io.github.gcbond.openhc.settings.WiredNetworkMode
 import io.github.gcbond.openhc.settings.WiredNetworkPreferences
 import io.github.gcbond.openhc.settings.WirelessNetworkPreferences
 import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.wireless.AnwSubnetMode
 import io.github.gcbond.openhc.startup.BootOutcome
 import io.github.gcbond.openhc.startup.BootRecord
 import io.github.gcbond.openhc.startup.BootStart
@@ -1269,6 +1270,20 @@ internal class SettingsView(context: Context) : ScrollView(context) {
                 if (enabled) (context.applicationContext as? io.github.gcbond.openhc.OpenHcApp)?.anwMonitor?.foreground()
                 rebuild()
             }
+            val mode = wirelessPrefs.subnetMode
+            val last = wirelessPrefs.lastGateway ?: "暂无记录"
+            rows += settingsRow(context, "无线热点网段",
+                "${mode.label}。上次成功 $last。扫码和回连均生效，切到 47 网段需要 Root。",
+                actionButton(context, "选择网段") {
+                    val modes = AnwSubnetMode.values()
+                    android.app.AlertDialog.Builder(context)
+                        .setTitle("无线热点网段（下次连接生效）")
+                        .setSingleChoiceItems(modes.map { it.label }.toTypedArray(), mode.ordinal) { dialog, index ->
+                            wirelessPrefs.subnetMode = modes[index]
+                            dialog.dismiss()
+                            rebuild()
+                        }.setNegativeButton(android.R.string.cancel, null).show()
+                })
         } else rows += autoConnectModeRow(wirelessPrefs, rebuild)
 
         // 开机静默连接。

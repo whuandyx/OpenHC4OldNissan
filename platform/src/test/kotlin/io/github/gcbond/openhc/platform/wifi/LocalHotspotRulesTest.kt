@@ -16,6 +16,18 @@ import kotlin.test.assertTrue
 /** 本地热点的纯逻辑：申请的间隔与状态机、认热点网卡、频率推测、BSSID 与加密方式。测试数据都是合成值。 */
 class LocalHotspotRulesTest {
 
+    @Test fun p350OldHotspotCloseDoesNotConsumeStartBudget() {
+        val machine = HotspotRequestMachine()
+        machine.start(1, 0L)
+        machine.allowCleanup(2, P350Ownership.CLOSE_WAIT_MS)
+        assertEquals(10_000L, machine.nextWakeAt)
+        repeat(3) { machine.allowCleanup(1, P350Ownership.CLOSE_WAIT_MS) }
+        assertTrue(P350Ownership.CLOSE_WAIT_MS > 5740L)
+        assertEquals(18_000L, machine.nextWakeAt)
+        assertTrue(machine.onTick(10_000L).isEmpty())
+        assertTrue(machine.onStarted(11_000L).contains(HotspotEffect.Started(1)))
+    }
+
     private val gap = HotspotRequestMachine.MIN_GAP_MILLIS
     private val answer = HotspotRequestMachine.ANSWER_TIMEOUT_MILLIS
 
