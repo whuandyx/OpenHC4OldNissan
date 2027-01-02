@@ -1,17 +1,17 @@
 # Nissan360Gate 构建与部署
 
-更新：2026-12-24（上一版 2026-12-23）
+更新：2027-01-02
 
 ## 现状
 
-v0.1.0-preview 已实现：独立 Gradle 工程、APK、Xposed 模块、设置/状态 Activity。
-在 **NTDA3-QEMU（NTDA3_P290，不是 P350）** 上验证了 Hook 加载、BLOCK、gear R 放行、20 km/h 放行。
-**没有在 P350 实车安装或验证；没有生产签名包。**
+v0.1.1-preview 已实现：独立 Gradle 工程、APK、Xposed 模块、设置/状态 Activity；speed-only 判定、freshness 5000ms、SHADOW would-block、界面启用/停用与阈值 ±5。
+在 NTDA3-QEMU 与 **NTDA3_P350 AVD** 上验证了 classic Xposed 加载、模块 Hook 与 MCU 帧模拟；2027-01-02 P350 实车完成只读采集（确认 65H 仅 REVERSE/AUTO_SPEED、外接 360 主机与原厂 R 挡同帧）。
+2027-01-02 已在 P350 实车安装 classic Xposed + 0.1.1-preview release 并完成冷启动验证（SHADOW / speed_calibrated=0）；**尚未切 ARMED，未做 SHADOW/ARMED 实车功能验收；没有生产签名包。**
 
 | 文件 | 用途 | 状态 |
 |---|---|---|
-| `dist/Nissan360Gate-0.1.0-preview-debug.apk` | QEMU 验证；含 `BuildConfig.DEBUG` 的 testcmd 注入 | 已在 QEMU 安装/验证；不要装实车 |
-| `dist/Nissan360Gate-0.1.0-preview-release-debugsigned.apk` | `BuildConfig.DEBUG=false`，无 testcmd 注入；用本地 debug key 自签的 preview 包 | 编译+签名通过；**未在 QEMU 重新装机验证** |
+| `dist/Nissan360Gate-0.1.1-preview-debug.apk` | AVD 验证；含 `BuildConfig.DEBUG` 的 testcmd 注入 | 编译+10 项单测通过；不要装实车 |
+| `dist/Nissan360Gate-0.1.1-preview-release-debugsigned.apk` | `BuildConfig.DEBUG=false`，无 testcmd 注入；用本地 debug key 自签的 preview 包 | 编译+签名通过；2027-01-02 已在实车安装（SHADOW）并冷启动验证 |
 | `dist/SHA256SUMS` | 上述 APK 的 sha256 | — |
 
 详见 [QEMU 验证结果](../validation/RESULTS-2026-12-23.md)，[设计稿](DESIGN.md)。
@@ -100,21 +100,21 @@ QEMU 首次会话记录：[`validation/QEMU-2026-12-23.md`](../validation/QEMU-2
 
 ### 2.2 先 SHADOW，不要直接 ARM
 
-1. 默认 `SHADOW`，`speed_calibrated=0`，阈值 20。记录静止、低速、20 附近、真实 R 挡的 would_allow/would_block。
+1. 默认 `SHADOW`，`speed_calibrated=0`，阈值 20。SHADOW 只有 `speed_calibrated=1` 时才评估并记录 `would_block_speed_above_threshold`（仍不拦截）。
 2. 在 App 里勾「车速已与仪表核对（标定）」前，先实测 raw 与仪表比例；`raw=20/21` 边界要对照。
-3. 确认 `gear` 在 R 挡确实变成 2；`turnLight` 原值含义（0 / 非 0、左右位）和更新时机。
+3. 实车已确认 65H 只上报 REVERSE(0) 与 AUTO_SPEED(10)，GEAR/TURN/VCAN_SPEED 均无；外接 360 主机转向触发与原厂 R 挡同帧，**不需要也不区分来源**。观察 `reason`、`speed_raw`、`speed_fresh`、`activity_resumed`。
 4. 所有实车证据齐了才切 ARMED；先乘员操作、普通道路测试。任何异常立即 OFF。
 
 ### 2.3 验收抽查
 
-- 20 放行；>20 的转向触发被拦，且无 `ReverseActivity`、无 type2014 窗口；
-- ≤20 转向触发原厂行为不变；
-- 真 R 挡始终显示；
-- 被拦期间挂 R 或证据失效 → 原服务 200ms 重试放行；
+- 20 放行；>20 的共享触发被拦，且无 `ReverseActivity`、无 type2014 窗口；
+- ≤20 触发原厂行为不变；倒车时车速不会 >20，所以正常显示；
+- 不再依赖 gear/turn 区分，也不再有“挂 R 立即释放”：被拦期间只有速度失效/链路断才放行；
 - 已显示时跨过 20 不关窗；被拦后减速不补弹；
 - 进程重启/首次附着时信号已有效 → 放行；
 - HiCar 投屏、焦点、相机、音频不受影响；
 - Hook 异常/链路断 → 自动 ALLOW。
+- 2027-01-02 实车时序参考：46–47 km/h 触发应被拦（若 speed_age ≤5s）；驻车触发时速度过期（>5s）→ 放行。
 
 ### 2.4 回退
 
@@ -126,8 +126,9 @@ QEMU 首次会话记录：[`validation/QEMU-2026-12-23.md`](../validation/QEMU-2
 
 ## 仍未解决（必须带走）
 
-- QEMU 是 P290，不是 P350；`create=capture` 仅 debug 需要，P350 上 Hook 方法签名和类路径要重新确认。
-- **真车 `onVehicleSpeedInfoResponse` 是否周期刷新**。QEMU 只注入一次速度，500ms 后 `release_speed_stale`
-  就会 fail-open；若真车非周期回调，当前 500ms freshness 会很快放行（而不是持续拦截）。
-- `gear` 真值、`turnLight` 位义、车速单位/比例、真实 R 与转向共线时序，仍待 P350 实车。
-- Xposed 安装/卸载/异常恢复方案在实车还没执行过；没有实车 screenshot/首帧/焦点观测。
+- 2027-01-02 实车只读已确认：65H 只有 REVERSE(0) 与 AUTO_SPEED(10)，无 GEAR/TURN/VCAN；外接 360 主机触发与原厂 R 挡同帧；用户规则改为不区分来源、按车速严格 > 阈值过滤。
+- 0.1.1-preview 已实现 speed-only、freshness 5000ms（实车观测 1–4s 间隔）、SHADOW would-block、界面启用/停用与阈值 ±5；离线单测（debug/release 各 10 项）与构建通过；2027-01-02 已在实车安装并冷启动验证（`hook_loaded=1、faulted=0、initial_state=inactive、mode=SHADOW、link_alive=1`）；**SHADOW/ARMED 实车功能验收仍待做**。
+- 初始 reverse 探测（`Reverse.getStub/recoverLink` 递归 StackOverflow）可能仍导致首次触发 `attach_unknown` 放行；实车需确认。
+- 车速标定（raw 与仪表 0/低速/20 附近）必须在 `speed_calibrated=1` 前完成；5s freshness 若遇到 >5s 间隔需复评。
+- Xposed 安装/卸载/异常恢复方案在实车未执行；无实车首帧/焦点/音频验收。
+- 完整待办见 [`CHECKLIST.md`](CHECKLIST.md)；规则更新后的证据见本地 `Nissan360Gate/.gradle-user/mcu-sim/evidence/real-20270102/RESULTS.md`（不入库）。

@@ -7,6 +7,12 @@ package io.github.whuandyx.nissan360gate.core;
  * The engine never mutates anything in the vehicle services: it only answers
  * whether a new cameraActive episode should suppress the original Activity
  * start.
+ *
+ * 2027-01-02 real-car rule: the external 360 host and the real R gear both
+ * produce the same 65H REVERSE signal, and GEAR/TURN are never reported on
+ * this P350 ROM. The decision is therefore speed-only: suppress a new trigger
+ * when the calibrated speed is above the threshold. Gear/turn telemetry is
+ * kept for diagnostics/status only and never gates or releases a decision.
  */
 public final class GateEngine {
     public static final int SIGNAL_UNKNOWN = -1;
@@ -14,7 +20,14 @@ public final class GateEngine {
     public static final int SIGNAL_ACTIVE = 1;
     public static final int GEAR_R = 2;
     public static final int SPEED_MAX = 250;
-    public static final long SPEED_FRESH_MS = 500L;
+    /*
+     * Real P350 captures (2027-01-02): AUTO_SPEED callbacks arrived every
+     * 990-4000 ms (1 s x63, 2 s x6, 3 s x3, 4 s x4 in the second capture).
+     * 500 ms made the gate stale almost all the time; 5000 ms covers the
+     * observed maximum gap with margin while still failing open when the
+     * speed source really stops.
+     */
+    public static final long SPEED_FRESH_MS = 5000L;
     public static final long LINK_TIMEOUT_MS = 1500L;
 
     public static final class Verdict {
@@ -152,25 +165,24 @@ public final class GateEngine {
 
     private Verdict decide(long now) {
         GateConfig c = config;
-        if (!c.isArmed()) return allow("mode_" + c.mode);
+        if (GateConfig.MODE_OFF.equals(c.mode)) return allow("mode_OFF");
         if (!linkAlive(now)) return allow("link_dead");
-        if (!gearKnown()) return allow("gear_unknown");
-        if (gear == GEAR_R) return allow("gear_r");
-        if (gear < 1 || gear > 7) return allow("gear_invalid");
-        if (!turnKnown()) return allow("turn_unknown");
-        if (turn == 0) return allow("turn_inactive");
         if (!c.speedCalibrated) return allow("speed_uncalibrated");
         if (!speedKnown()) return allow("speed_unknown");
         if (speedRaw < 0 || speedRaw > SPEED_MAX) return allow("speed_invalid");
         long age = now - speedAt;
         if (age < 0 || age > SPEED_FRESH_MS) return allow("speed_stale");
         if (speedRaw <= c.thresholdKmh) return allow("speed_not_above_threshold");
-        return new Verdict(true, "turn_above_threshold");
+        if (c.isArmed()) return new Verdict(true, "speed_above_threshold");
+        // SHADOW evaluates the same inputs (with the current calibrated flag)
+        // for observation, but never suppresses the original Activity.
+        return allow("would_block_speed_above_threshold");
     }
 
     /**
-     * While BLOCKed, speed crossing is deliberately NOT re-evaluated. Only loss
-     * of a necessary source or a real R gear releases the episode.
+     * While BLOCKed, speed crossing is deliberately NOT re-evaluated (the
+     * original "减速不补弹" rule). Only loss of the speed source/link or a
+     * mode change releases the episode. Gear/turn are not decision inputs.
      */
     private void releaseIfInvalid(long now) {
         if (!blocked) return;
@@ -180,17 +192,17 @@ public final class GateEngine {
             why = "mode_changed";
         } else if (!linkAlive(now)) {
             why = "link_lost";
-        } else if (!gearKnown()) {
-            why = "gear_unknown";
-        } else if (gear == GEAR_R) {
-            why = "gear_r";
         } else if (!c.speedCalibrated) {
             why = "speed_uncalibrated";
         } else if (!speedKnown()) {
             why = "speed_unknown";
         } else {
             long age = now - speedAt;
-            if (age < 0 || age > SPEED_FRESH_MS) why = "speed_stale";
+            if (speedRaw < 0 || speedRaw > SPEED_MAX) {
+                why = "speed_invalid";
+            } else if (age < 0 || age > SPEED_FRESH_MS) {
+                why = "speed_stale";
+            }
         }
         if (why != null) {
             blocked = false;
@@ -205,14 +217,6 @@ public final class GateEngine {
 
     private boolean linkAlive(long now) {
         return linkLast >= 0 && now >= linkLast && now - linkLast <= LINK_TIMEOUT_MS;
-    }
-
-    private boolean gearKnown() {
-        return gearAt >= 0 && gear >= 1 && gear <= 7;
-    }
-
-    private boolean turnKnown() {
-        return turnAt >= 0;
     }
 
     private boolean speedKnown() {

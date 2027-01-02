@@ -2,17 +2,17 @@
 
 日期：2026-12-23
 
-状态：2026-12-23 已实现 v0.1.0-preview，并在 NTDA3-QEMU(P290) 做入口/状态机验证；未在 P350 实车安装或验证。实现与验证结果见 `README.md` / `validation/RESULTS-2026-12-23.md`。
+状态（更新 2027-01-02）：v0.1.1-preview 已实现 speed-only 判定与设置界面（启用/停用、只观察、阈值 ±5）。2027-01-02 P350 实车只读采集确认：外接 360 主机转向触发与原厂 R 挡在车机侧同为 65H `REVERSE(0)` 帧；实车从不上报 GEAR(48)/TURN_LIGHT(17)/VCAN_SPEED(51)。用户规则：**不区分触发来源，按车速过滤——严格 > 阈值拦截；倒车时车速不会 >20 所以放行**。实现中 `SPEED_FRESH_MS=5000ms`，SHADOW 记录 `would_block_speed_above_threshold`。下文第 4/5/6/7 节关于 gear/turn 的旧设计要求已被本规则取代，仅保留作历史记录；实现以 `CHECKLIST.md` 与当前代码为准。
 
 这是一个**独立应用**，不修改 OpenHC，也不修改原厂 `com.hsae.d531mc.vm`。
-目标只有一个：**车速严格大于 20 km/h 时，由转向灯借用倒车输入触发的新 360 画面，不拉起倒车 Activity**；真实 R 挡、低速和任何不确定情况一律保留原厂显示。
+目标（2027-01-02 规则更新后）：**车速严格大于阈值（默认 20 km/h）时，不拉起倒车/360 显示 Activity**；不区分外接 360 主机转向触发与原厂 R 挡（实车同为 REVERSE 信号）；倒车时车速不会 >20，所以正常显示；低速、速度未知/过期和链路断开一律放行。
 
 ## 1. 验收目标
 
-- 新的 360 触发且能证明是「非 R 挡 + 转向灯」、车速标定有效且 >20 km/h：不出现 `ReverseActivity`、不出现 type2014 窗口、不开相机、不改变焦点；HiCar 导航继续。
-- 真 R 挡、车速 ≤20、来源/挡位/速度未知或读取失败：原厂行为不变。
+- 新的共享触发（不区分来源）、车速标定有效且 >20 km/h：不出现 `ReverseActivity`、不出现 type2014 窗口、不开相机、不改变焦点；HiCar 导航继续。
+- 车速 ≤20、速度未知/过期或读取失败：原厂行为不变（倒车时车速不会 >20）。
 - 同一 episode 内：速度越过 20 不关已有画面；被拦后减速不补弹；原服务 200 ms 重试沿用同一次决定。
-- 被拦期间出现真实 R 挡，或挡位/速度证据失效：**立即放行**，由原服务自己的 200 ms 重试拉起，不伪造信号。
+- 被拦期间速度证据失效或链路断开：**立即放行**，由原服务自己的 200 ms 重试拉起，不伪造信号（不再有 gear R 早放行，也不区分触发来源）。
 - 进程重启、首次附着时信号已有效、Hook 异常、配置损坏：默认放行。
 - 不碰 MCU、不写 AutoCore 全局 reverse 状态、不调 `setReverse(false)`、不 force-stop / pm disable、不用覆盖窗遮住原画面。
 
@@ -104,14 +104,14 @@ ViewMonitor 端一条旁路线程收包并整体替换 `@Volatile Snapshot`；**
 
 ## 5. 输入与有效性
 
-判定需要三组独立证据，缺一不可：
+旧设计要求三组独立证据；2027-01-02 实车规则改为只按车速判定（GEAR/TURN 在 P350 65H 不可用，且触发来源无法区分）。下表仅保留为历史/诊断参考：
 
 | 输入 | 来源 Hook | 有效条件 |
 |---|---|---|
 | 共享的 360 触发 | `ReverseSignalService.setRvmReverseState(boolean)` | 一次 false→true 才算新 episode 的开始；true→true 重复不算 |
 | 真实挡位 | AutoCore `onVehicleGearInfoResponse(int)`（或 `notifyGearInfo`） | 值 2=R；1/3/4/5/6/7=NOT_R；0/异常/没收到/链路断=UNKNOWN |
 | 转向灯 / 非倒车来源 | AutoCore `onTurnSignalsInfoResponse(int)` | 先按 0=无、非 0=有；左右位义、跳变和是否周期刷新待实车核对；不确定→UNKNOWN |
-| 车速 | AutoCore `onVehicleSpeedInfoResponse(int)` | raw 在 0..250，且该源样本到达时间距 trigger ≤500 ms（门限要按实测更新周期校准，不默认当已成立） |
+| 车速 | AutoCore `onVehicleSpeedInfoResponse(int)` | raw 在 0..250，且该源样本到达时间距 trigger ≤5000 ms（2027-01-02 实车观测间隔 1–4s；标定后才可拦截） |
 | 标定 | 设置中的「车速已与仪表核对」 | 仅在用户完成 0、低速、20 附近的对照后才为 true；否则一律 ALLOW |
 
 只读 Binder getter（现有 `getSpeed` / `getTurnLight`）**只能用于显示和盘后核对**，不能作为门控新鲜度证据：它们只返回缓存，没有 MCU 样例时间。
@@ -129,15 +129,14 @@ GateDecision 是纯函数，无 Android 依赖，独立单测。
 
 ```
 onNewEpisodeStart(now, snapshot):
-  if mode != ARMED:                     ALLOW
-  if gear != NOT_R:                     ALLOW  // R 或 unknown 都放行
-  if turnLight != ACTIVE:               ALLOW  // 无法证明非倒车来源
-  if !speedCalibrated:                  ALLOW
-  if telemetryAlive == false:           ALLOW
-  if speedRaw invalid:                  ALLOW
-  if now - speedSourceAtMs > FRESH:     ALLOW
-  if speedRaw <= threshold:             ALLOW   // 等于 20 放行
-  else                                   BLOCK
+  if mode == OFF:                       ALLOW
+  if telemetryAlive == false:           ALLOW  // link_dead
+  if !speedCalibrated:                  ALLOW  // speed_uncalibrated
+  if speedRaw invalid:                  ALLOW  // speed_unknown / speed_invalid
+  if now - speedSourceAtMs > 5000ms:    ALLOW  // speed_stale（实车观测 1–4s 间隔）
+  if speedRaw <= threshold:             ALLOW  // 等于 20 放行
+  else if mode == ARMED:                BLOCK  // speed_above_threshold，不区分来源
+  else                                   ALLOW, reason=would_block_speed_above_threshold (SHADOW)
 ```
 
 `BLOCK` 一旦产生就属于这个 episode，**不因为后续速度变化重判、不关窗、不补弹**。以下事件除外：

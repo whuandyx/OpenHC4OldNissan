@@ -10,8 +10,8 @@ android {
         applicationId = "io.github.whuandyx.nissan360gate"
         minSdk = 19
         targetSdk = 19
-        versionCode = 1
-        versionName = "0.1.0-preview"
+        versionCode = 2
+        versionName = "0.1.1-preview"
     }
 
     compileOptions {

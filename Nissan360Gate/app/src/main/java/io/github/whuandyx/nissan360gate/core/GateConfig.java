@@ -6,6 +6,7 @@ public final class GateConfig {
     public static final int DEFAULT_THRESHOLD = 20;
     public static final int MIN_THRESHOLD = 20;
     public static final int MAX_THRESHOLD = 250;
+    public static final int THRESHOLD_STEP = 5;
     public static final String MODE_OFF = "OFF";
     public static final String MODE_SHADOW = "SHADOW";
     public static final String MODE_ARMED = "ARMED";
@@ -35,7 +36,10 @@ public final class GateConfig {
     public static int clampThreshold(int threshold) {
         if (threshold < MIN_THRESHOLD) return MIN_THRESHOLD;
         if (threshold > MAX_THRESHOLD) return MAX_THRESHOLD;
-        return threshold;
+        int rounded = ((threshold + THRESHOLD_STEP / 2) / THRESHOLD_STEP) * THRESHOLD_STEP;
+        if (rounded < MIN_THRESHOLD) return MIN_THRESHOLD;
+        if (rounded > MAX_THRESHOLD) return MAX_THRESHOLD;
+        return rounded;
     }
 
     public boolean isArmed() {

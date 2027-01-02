@@ -115,8 +115,7 @@ public final class GateRuntime {
     /** DEBUG harness only: evidence is usable for the next test signal right now. */
     public boolean isDebugEvidenceFresh() {
         long now = SystemClock.elapsedRealtime();
-        return !faulted && engine.isSpeedFresh(now) && engine.isLinkAlive(now)
-                && engine.getGear() >= 1 && engine.getGear() <= 7 && engine.getTurn() > 0;
+        return !faulted && engine.isSpeedFresh(now) && engine.isLinkAlive(now);
     }
 
     public void onTelemetry(TelemetryCodec.Decoded d, long receivedAt) {

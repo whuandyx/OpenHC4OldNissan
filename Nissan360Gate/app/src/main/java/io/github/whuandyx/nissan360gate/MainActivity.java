@@ -22,6 +22,8 @@ public final class MainActivity extends Activity {
     private TextView thresholdView;
     private TextView statusView;
     private CheckBox calibratedBox;
+    private CheckBox enabledBox;
+    private boolean updatingUi;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -47,8 +49,8 @@ public final class MainActivity extends Activity {
 
         TextView intro = new TextView(this);
         intro.setText("独立 360 高速门控（NTDA3）。\n" +
-                "只在标定车速严格 > 阈值、且独立挡位非 R、且转向灯触发时拦新一次 startActivity。\n" +
-                "真实 R、低速、未知、链路断开一律放行。需要经典 Xposed (API19/Dalvik)。");
+                "只在标定车速严格 > 阈值时拦新一次倒车/360 显示触发；不区分触发来源。\n" +
+                "倒车时车速应 ≤ 阈值，会正常显示；未知、链路断开一律放行。需要经典 Xposed (API19/Dalvik)。");
         intro.setPadding(0, 12, 0, 12);
         root.addView(intro);
 
@@ -62,17 +64,17 @@ public final class MainActivity extends Activity {
         root.addView(thresholdView);
 
         LinearLayout thresholdRow = row();
-        Button minus = button("-10");
+        Button minus = button("-5");
         minus.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                current = current.withThreshold(current.thresholdKmh - 10);
+                current = current.withThreshold(current.thresholdKmh - GateConfig.THRESHOLD_STEP);
                 refreshUi();
             }
         });
-        Button plus = button("+10");
+        Button plus = button("+5");
         plus.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                current = current.withThreshold(current.thresholdKmh + 10);
+                current = current.withThreshold(current.thresholdKmh + GateConfig.THRESHOLD_STEP);
                 refreshUi();
             }
         });
@@ -84,26 +86,34 @@ public final class MainActivity extends Activity {
         calibratedBox.setText("车速已与仪表核对（标定）");
         calibratedBox.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             @Override public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                if (updatingUi) return;
                 current = current.withCalibrated(isChecked);
                 refreshUi();
             }
         });
         root.addView(calibratedBox);
 
-        Button mode = button("切换模式：OFF → SHADOW → ARMED");
-        mode.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                String next;
-                if (GateConfig.MODE_OFF.equals(current.mode)) next = GateConfig.MODE_SHADOW;
-                else if (GateConfig.MODE_SHADOW.equals(current.mode)) next = GateConfig.MODE_ARMED;
-                else next = GateConfig.MODE_OFF;
-                current = current.withMode(next);
+        enabledBox = new CheckBox(this);
+        enabledBox.setText("启用高速拦截（ARMED）");
+        enabledBox.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                if (updatingUi) return;
+                current = current.withMode(isChecked ? GateConfig.MODE_ARMED : GateConfig.MODE_OFF);
                 refreshUi();
             }
         });
-        root.addView(mode);
+        root.addView(enabledBox);
 
-        Button save = button("保存配置到共享文件");
+        Button shadow = button("只观察（SHADOW，不拦截）");
+        shadow.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                current = current.withMode(GateConfig.MODE_SHADOW);
+                refreshUi();
+            }
+        });
+        root.addView(shadow);
+
+        Button save = button("保存并应用配置");
         save.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 boolean ok = GateFiles.writeText(GatePaths.CONFIG, current.format());
@@ -167,12 +177,19 @@ public final class MainActivity extends Activity {
     private void refreshUi() {
         boolean armedWarning = GateConfig.MODE_ARMED.equals(current.mode) && !current.speedCalibrated;
         configView.setText("模式：" + current.mode +
-                (GateConfig.MODE_ARMED.equals(current.mode) ? "（ARMED：会实际拦截）" : "（不拦截）") +
-                "\n阈值：> " + current.thresholdKmh + " km/h（等于放行，最低 20）" +
+                (GateConfig.MODE_ARMED.equals(current.mode) ? "（ARMED：会实际拦截）"
+                        : GateConfig.MODE_SHADOW.equals(current.mode) ? "（SHADOW：只记录，不拦截）" : "（OFF：不拦截）") +
+                "\n阈值：> " + current.thresholdKmh + " km/h（等于放行，步进 5，最低 20，最高 250）" +
                 "\n车速标定：" + (current.speedCalibrated ? "已核对" : "未核对"));
         configView.setTextColor(armedWarning ? Color.RED : Color.DKGRAY);
         thresholdView.setText("当前阈值：" + current.thresholdKmh + " km/h");
-        if (calibratedBox != null) calibratedBox.setChecked(current.speedCalibrated);
+        updatingUi = true;
+        try {
+            if (calibratedBox != null) calibratedBox.setChecked(current.speedCalibrated);
+            if (enabledBox != null) enabledBox.setChecked(GateConfig.MODE_ARMED.equals(current.mode));
+        } finally {
+            updatingUi = false;
+        }
         String st = GateFiles.readText(GatePaths.STATUS);
         statusView.setText(st == null
                 ? "尚无模块状态（确认 Xposed 模块已启用、两个作用域已勾选、已重启）。"

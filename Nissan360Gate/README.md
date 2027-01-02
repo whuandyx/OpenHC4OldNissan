@@ -1,16 +1,15 @@
 # Nissan360Gate
 
-独立于 OpenHC 的 360 限速门控应用，目标：车速 >20 km/h 时，转向灯借用倒车信号触发的新 360 画面不拉起原厂倒车应用；真实 R 挡、低速和未知情况一律放行。
+独立于 OpenHC 的 360 限速门控应用，目标：车速严格 > 阈值（默认 20 km/h）时，不拉起原厂倒车/360 显示；不区分触发来源（外接 360 主机转向触发与原厂 R 挡在车机侧同为 REVERSE 信号）；倒车时车速不会 >20，所以正常放行。
 
-当前状态：v0.1.0-preview debug 已实现，并在 NTDA3-QEMU 做了入口/状态机验证；实车尚未验证。
-
-部署文件已于 2026-12-24 复核：`docs/DEPLOY.md` 已按当前两个 APK、构建命令和 QEMU 状态更正。
+当前状态：v0.1.1-preview（versionCode 2）。实现已改为 **speed-only**：`GateEngine` 不再依赖 GEAR/TURN；`SPEED_FRESH_MS=5000ms`（实车采样间隔 1–4s）；SHADOW 会记录 `would_block_speed_above_threshold`；界面支持启用/停用（ARMED/OFF）、只观察（SHADOW）、阈值 ±5（20–250，5 的倍数）。2027-01-02 已在 P350 实车安装 classic Xposed + 0.1.1-preview release 并通过冷启动验证（SHADOW / speed_calibrated=0）；**尚未做 SHADOW/ARMED 实车功能验收**。
 
 - [设计方案](docs/DESIGN.md)
 - [部署路径与现状](docs/DEPLOY.md)
+- [实车验收与待办清单](docs/CHECKLIST.md)
 - [QEMU 验证结果](validation/RESULTS-2026-12-23.md)
-- debug APK（本地 `dist/`，不入库）：`Nissan360Gate-0.1.0-preview-debug.apk`（含 QEMU 用 debug 注入）
-- clean preview：`Nissan360Gate-0.1.0-preview-release-debugsigned.apk`（`BuildConfig.DEBUG=false`，不含 testcmd 注入；未在 QEMU 重新装验；用 debug key 自签）
+- debug APK（本地 `dist/`，不入库）：`Nissan360Gate-0.1.1-preview-debug.apk`（含 testcmd 注入，仅用于 AVD）
+- clean preview：`Nissan360Gate-0.1.1-preview-release-debugsigned.apk`（`BuildConfig.DEBUG=false`，不含 testcmd 注入；用 debug key 自签，用于实车预览）
 
 ## 结构
 
